@@ -102,6 +102,23 @@ request's prompt count includes what the provider served from its prompt
 cache and what it wrote into it; the three are priced apart, because a cache
 read costs a fraction of the input rate and a cache write a premium over it.
 
+Some models step their price by how large a request's prompt is. The table
+calls that a tier: a second set of rates for input, output, cache read and
+cache write, and the prompt size from which they apply. Every provider that
+does this does it the same way, so one rule serves them all: when a single
+request's own prompt reaches the threshold (every input token, cached reads
+and cache writes included, output never) the whole request is billed at the
+long rates, and earlier and later requests are untouched. Providers differ on
+whether the threshold itself is "over" or "reaching"; the table takes the
+reading that cannot under-report, so a prompt of exactly the threshold pays
+the long rates. A model with no threshold has one set of rates. Pricing a
+request applies the rule and reports which tier it fell in; the per-token
+cost lookups are the standard rate card and never apply it, so they are for
+showing a model's price, not for billing a request. The public table writes
+the threshold into the name of each long rate's key, and the snapshot keeps
+those keys and no other "above" ones: cache-retention and service-tier rates
+are a different step and are not read.
+
 ## The ChatGPT plan sign-in
 
 A person can sign in with their ChatGPT plan so that a session spends the
