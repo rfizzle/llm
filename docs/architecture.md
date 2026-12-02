@@ -96,6 +96,19 @@ context gauge and the reasoning ladder. A snapshot of it is built into the
 library as the floor under that download, and is regenerated from the public
 table with `make model-data`.
 
+Regeneration merges into the snapshot; it never replaces it. A model the
+public table lists takes the new entry whole, prices, tiers and context sizes
+included. A model the snapshot has and the public table no longer lists is
+kept as it was, because a model that drops out of the table would become
+unpriced and unpriced spend is not capped. A kept entry may therefore carry
+prices that have since changed upstream; that is the cost of keeping a price
+at all, and a download overlaid at runtime corrects any model it still lists.
+For a model in both, a capability flag the snapshot had and the new entry
+leaves out is kept, since a shipped model does not lose a capability because
+a table stopped writing it; a flag the new entry sets to false is honoured.
+The generator prints what it added, replaced and kept, and fails rather than
+write a smaller snapshot.
+
 The table prices; it does not budget. It answers a cost and whether it found
 the model, and what an unpriced request means is the caller's call. A
 request's prompt count includes what the provider served from its prompt

@@ -6,11 +6,30 @@ and the fields it reads, so a fresh or offline install still knows what a
 model costs and how it spells its thinking level. The downloaded table is
 overlaid on it at runtime; this file is the floor, not the source of truth.
 
-Usage: scripts/model-data.py [path-to-full-table.json] > pricing/models.json
-With no argument the table is fetched from GitHub.
+The new snapshot is merged into the old one, never swapped for it. A model
+that drops out of the public table would become unpriced, and unpriced spend
+is not capped, so:
+
+  - a model the public table lists replaces its old entry whole (new prices,
+    tier keys and context sizes win);
+  - a model the old snapshot has and the public table no longer lists is kept
+    unchanged, though its prices may since have changed upstream;
+  - for a model in both, a supports_* flag the old entry had true and the new
+    entry omits is kept, since a capability a shipped model had does not
+    vanish because a table stopped writing it; a flag the new entry sets to
+    false is honoured, and any other field is the new entry's.
+
+A summary goes to stderr, and the script exits 1 if the merge is smaller than
+the snapshot it started from.
+
+Usage: scripts/model-data.py [--old pricing/models.json] [path-to-full-table.json] > new.json
+The old snapshot defaults to pricing/models.json beside this script. With no
+table path the table is fetched from GitHub. `make model-data` writes through
+a temporary file, because the old snapshot is read while the new one is made.
 """
 
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -49,14 +68,8 @@ FIELDS = [
 ]
 
 
-def main():
-    if len(sys.argv) > 1:
-        with open(sys.argv[1]) as f:
-            table = json.load(f)
-    else:
-        with urllib.request.urlopen(URL, timeout=30) as r:
-            table = json.load(r)
-
+def trim(table):
+    """The entries of the public table the snapshot keeps, trimmed."""
     out = {}
     for key, entry in sorted(table.items()):
         if not isinstance(entry, dict) or entry.get("mode") != "chat":
@@ -70,8 +83,70 @@ def main():
         if not kept:
             continue
         out[key] = kept
+    return out
 
-    json.dump(out, sys.stdout, indent=1, sort_keys=True)
+
+def merge(old, new):
+    """Merge new into old. Returns (merged, added, replaced, kept, sticky),
+    where sticky is a list of (model, flag) pairs kept from the old entry."""
+    merged = {}
+    added, replaced, kept, sticky = [], [], [], []
+    for key, entry in new.items():
+        entry = dict(entry)
+        if key in old:
+            replaced.append(key)
+            for flag, value in old[key].items():
+                if flag.startswith("supports_") and value is True and flag not in entry:
+                    entry[flag] = True
+                    sticky.append((key, flag))
+        else:
+            added.append(key)
+        merged[key] = entry
+    for key, entry in old.items():
+        if key not in new:
+            merged[key] = entry
+            kept.append(key)
+    return merged, sorted(added), sorted(replaced), sorted(kept), sticky
+
+
+def names(keys):
+    if len(keys) <= 20:
+        return ", ".join(keys)
+    return ", ".join(keys[:20]) + " and %d more" % (len(keys) - 20)
+
+
+def main():
+    args = sys.argv[1:]
+    old_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pricing", "models.json")
+    if len(args) >= 2 and args[0] == "--old":
+        old_path = args[1]
+        args = args[2:]
+    if args:
+        with open(args[0]) as f:
+            table = json.load(f)
+    else:
+        with urllib.request.urlopen(URL, timeout=30) as r:
+            table = json.load(r)
+
+    try:
+        with open(old_path) as f:
+            old = json.load(f)
+    except FileNotFoundError:
+        old = {}
+
+    merged, added, replaced, kept, sticky = merge(old, trim(table))
+    err = sys.stderr
+    err.write("model-data: %d entries added, %d replaced, %d kept because absent upstream\n"
+              % (len(added), len(replaced), len(kept)))
+    if kept:
+        err.write("model-data: kept: %s\n" % names(kept))
+    for model, flag in sticky:
+        err.write("model-data: kept %s on %s (omitted upstream)\n" % (flag, model))
+    if len(merged) < len(old):
+        err.write("model-data: merged snapshot is smaller than the old one; refusing\n")
+        sys.exit(1)
+
+    json.dump(merged, sys.stdout, indent=1, sort_keys=True)
     sys.stdout.write("\n")
 
 

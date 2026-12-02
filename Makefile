@@ -71,7 +71,7 @@ integration: ## Run the tests behind the integration tag (may need the network o
 ## Data:
 model-data: ## Regenerate the built-in model-data snapshot from the public table
 	@echo "Regenerating pricing/models.json..."
-	@python3 scripts/model-data.py > pricing/models.json
+	@python3 scripts/model-data.py > pricing/models.json.new && mv pricing/models.json.new pricing/models.json || { rm -f pricing/models.json.new; exit 1; }
 
 ## Help:
 help: ## Show this help
