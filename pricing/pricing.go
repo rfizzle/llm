@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,11 +81,123 @@ type ModelPricing struct {
 	MinimalEffort bool `json:"supports_minimal_reasoning_effort"`
 	NoneEffort    bool `json:"supports_none_reasoning_effort"`
 
+	// LongFrom is the prompt size, in tokens, from which the provider bills a
+	// whole request at the Long rates below; zero is a model with one set of
+	// rates. Every provider that steps its price does it this way: the
+	// request's own prompt (cached reads and cache writes included, output
+	// never) decides, the whole request pays, and no other request is
+	// touched. At the threshold is the long rate. Three providers write
+	// "over" and one writes "reaches"; the reading that cannot under-report
+	// is the one kept, so a request of exactly LongFrom tokens pays long.
+	//
+	// The five long fields are read from the public table's keys, which
+	// carry the threshold in their name (input_cost_per_token_above_272k_tokens),
+	// so no JSON tag can name them.
+	// See docs/architecture.md#pricing-is-a-snapshot-table.
+	LongFrom                      int64   `json:"-"`
+	LongInputCostPerToken         float64 `json:"-"`
+	LongOutputCostPerToken        float64 `json:"-"`
+	LongCacheReadCostPerToken     float64 `json:"-"`
+	LongCacheCreationCostPerToken float64 `json:"-"`
+
 	// ReasoningKnown marks an entry whose reasoning flags are a statement
 	// rather than an absence — a profile that declared the model has no
 	// knob needs to override a table that said it does. The public table
 	// never writes it; there, a set SupportsReasoning is the statement.
 	ReasoningKnown bool `json:"-"`
+}
+
+// tierKey matches the public table's keys for a rate above a context
+// threshold. The anchors keep out the service-tier suffixes (_batches,
+// _flex, _priority) and the cache-retention keys (_above_1hr), which are not
+// a context threshold.
+var tierKey = regexp.MustCompile(`^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost)_above_(\d+)k_tokens$`)
+
+// UnmarshalJSON reads the tagged fields as usual, then scans the entry for
+// the tier keys and fills LongFrom and the Long rates from them. When an
+// entry carries two thresholds the lowest is kept, with its rates alone: the
+// one that can only overstate.
+func (p *ModelPricing) UnmarshalJSON(data []byte) error {
+	type plain ModelPricing
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	type rates struct{ in, out, read, create float64 }
+	byK := map[int64]*rates{}
+	for key, val := range raw {
+		m := tierKey.FindStringSubmatch(key)
+		if m == nil {
+			continue
+		}
+		k, err := strconv.ParseInt(m[2], 10, 64)
+		if err != nil || k <= 0 {
+			continue
+		}
+		var f float64
+		if json.Unmarshal(val, &f) != nil || f <= 0 {
+			continue
+		}
+		r := byK[k]
+		if r == nil {
+			r = &rates{}
+			byK[k] = r
+		}
+		switch m[1] {
+		case "input_cost_per_token":
+			r.in = f
+		case "output_cost_per_token":
+			r.out = f
+		case "cache_read_input_token_cost":
+			r.read = f
+		default:
+			r.create = f
+		}
+	}
+	var lowest int64
+	for k := range byK {
+		if lowest == 0 || k < lowest {
+			lowest = k
+		}
+	}
+	if lowest > 0 {
+		r := byK[lowest]
+		v.LongFrom = lowest * 1000
+		v.LongInputCostPerToken = r.in
+		v.LongOutputCostPerToken = r.out
+		v.LongCacheReadCostPerToken = r.read
+		v.LongCacheCreationCostPerToken = r.create
+	}
+	*p = ModelPricing(v)
+	return nil
+}
+
+// Tier is which set of a model's rates one request was billed at.
+type Tier int
+
+const (
+	// TierStandard is the model's ordinary rates.
+	TierStandard Tier = iota
+	// TierLong is the second set a request pays once its prompt reaches the
+	// model's LongFrom.
+	TierLong
+)
+
+// Tiered reports whether the model has a second set of rates at all.
+func (p ModelPricing) Tiered() bool { return p.LongFrom > 0 }
+
+// TierFor is the tier a request with this many prompt tokens pays: every
+// input token counts, cached and cache-written ones included. A prompt of
+// exactly LongFrom tokens pays long.
+func (p ModelPricing) TierFor(prompt int64) Tier {
+	if p.LongFrom > 0 && prompt >= p.LongFrom {
+		return TierLong
+	}
+	return TierStandard
 }
 
 // describesReasoning reports whether the entry's reasoning flags mean
@@ -237,6 +351,14 @@ func (t *Table) Overlay(models map[string]ModelPricing) {
 		if p.InputCostPerToken == 0 && p.OutputCostPerToken == 0 {
 			p.InputCostPerToken = existing.InputCostPerToken
 			p.OutputCostPerToken = existing.OutputCostPerToken
+			// The tier belongs to the price it steps from. A declared price
+			// brings its own, none included: a flat price outranks a
+			// tiered table entry.
+			p.LongFrom = existing.LongFrom
+			p.LongInputCostPerToken = existing.LongInputCostPerToken
+			p.LongOutputCostPerToken = existing.LongOutputCostPerToken
+			p.LongCacheReadCostPerToken = existing.LongCacheReadCostPerToken
+			p.LongCacheCreationCostPerToken = existing.LongCacheCreationCostPerToken
 		}
 		// The cache rates belong to the prices but arrive separately: a
 		// table entry can carry a price and not yet have learned what the
@@ -279,6 +401,9 @@ func (t *Table) Len() int {
 	return len(t.models)
 }
 
+// Cost is the model's standard rate card applied to a count of input and
+// output tokens. It is not a bill: it never applies a model's long-context
+// rates, whatever the counts. PriceTokens prices a request.
 func (t *Table) Cost(model string, tokensIn, tokensOut int64) (inputCost, outputCost float64, found bool) {
 	return t.CostTokens(model, Tokens{Input: tokensIn, Output: tokensOut})
 }
@@ -298,8 +423,10 @@ type Tokens struct {
 	Output  int64
 }
 
-// CostTokens prices one request, charging each part of the input at its own
-// rate.
+// CostTokens prices one request at the model's standard rates, charging each
+// part of the input at its own rate. It is the rate card, not a bill: a
+// request that reaches a tiered model's LongFrom costs more than this, and
+// PriceTokens answers that.
 //
 // A missing cache price is not zero — free is the one answer that is never
 // right — so a part whose rate the table does not carry is charged at the
@@ -310,27 +437,61 @@ func (t *Table) CostTokens(model string, tk Tokens) (inputCost, outputCost float
 	if !ok || (p.InputCostPerToken == 0 && p.OutputCostPerToken == 0) {
 		return 0, 0, false
 	}
+	return priceAt(tk, p.InputCostPerToken, p.OutputCostPerToken, p.CacheReadCostPerToken, p.CacheCreationCostPerToken)
+}
+
+// priceAt prices tk at one set of rates; a cache rate that is absent is the
+// input rate.
+func priceAt(tk Tokens, in, out, read, create float64) (inputCost, outputCost float64, found bool) {
 	rate := func(cache float64) float64 {
 		if cache > 0 {
 			return cache
 		}
-		return p.InputCostPerToken
+		return in
 	}
-	inputCost = float64(tk.Input)*p.InputCostPerToken +
-		float64(tk.Cached)*rate(p.CacheReadCostPerToken) +
-		float64(tk.Created)*rate(p.CacheCreationCostPerToken)
-	return inputCost, float64(tk.Output) * p.OutputCostPerToken, true
+	inputCost = float64(tk.Input)*in + float64(tk.Cached)*rate(read) + float64(tk.Created)*rate(create)
+	return inputCost, float64(tk.Output) * out, true
+}
+
+// PriceTokens prices one request by the tier its own prompt fell in, and says
+// which. The prompt is Input, Cached and Created together; a model with no
+// LongFrom, or a prompt below it, is priced exactly as CostTokens prices it.
+// From LongFrom up the whole request, output included, is priced at the long
+// rates. A missing long input or output rate is the standard one, and a
+// missing long cache rate is the long input rate, as a missing standard cache
+// rate is the standard input rate: each can only overstate.
+// See docs/architecture.md#pricing-is-a-snapshot-table.
+func (t *Table) PriceTokens(model string, tk Tokens) (inputCost, outputCost float64, tier Tier, found bool) {
+	p, ok := t.lookup(model)
+	if !ok || (p.InputCostPerToken == 0 && p.OutputCostPerToken == 0) {
+		return 0, 0, TierStandard, false
+	}
+	tier = p.TierFor(tk.Input + tk.Cached + tk.Created)
+	if tier == TierStandard {
+		inputCost, outputCost, found = priceAt(tk, p.InputCostPerToken, p.OutputCostPerToken, p.CacheReadCostPerToken, p.CacheCreationCostPerToken)
+		return inputCost, outputCost, tier, found
+	}
+	in, out := p.LongInputCostPerToken, p.LongOutputCostPerToken
+	if in == 0 {
+		in = p.InputCostPerToken
+	}
+	if out == 0 {
+		out = p.OutputCostPerToken
+	}
+	inputCost, outputCost, found = priceAt(tk, in, out, p.LongCacheReadCostPerToken, p.LongCacheCreationCostPerToken)
+	return inputCost, outputCost, tier, found
 }
 
 // Price is the dollar cost of one request from the counts a provider
 // reports, which is what llm.Usage carries: prompt is every input token
 // billed, cached and created included (both are subsets of it), and
 // completion is the output. It splits the input into its three rates and
-// prices it with CostTokens, and found is false for a model the table has no
-// price for. A pure function of the table and the counts: a caller adds the
-// cost up itself and decides what to do with a request that has none.
+// prices it with PriceTokens, so a request that reaches a tiered model's
+// threshold is priced at the long rates; found is false for a model the table
+// has no price for. A pure function of the table and the counts: a caller adds
+// the cost up itself and decides what to do with a request that has none.
 func (t *Table) Price(model string, prompt, completion, cached, created int64) (cost float64, found bool) {
-	in, out, found := t.CostTokens(model, Tokens{Input: prompt - cached - created, Cached: cached, Created: created, Output: completion})
+	in, out, _, found := t.PriceTokens(model, Tokens{Input: prompt - cached - created, Cached: cached, Created: created, Output: completion})
 	return in + out, found
 }
 
