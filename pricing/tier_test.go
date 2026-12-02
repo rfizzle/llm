@@ -215,3 +215,35 @@ func TestSnapshot_EveryTieredModelStepsAtItsThreshold(t *testing.T) {
 		}
 	}
 }
+
+// The snapshot's tier for the models whose providers' pages were read
+// 2026-12-02: the rates below are the pages' own figures (per token).
+func TestSnapshot_PinsTheTiersOfKnownModels(t *testing.T) {
+	snap := Snapshot()
+	entry := func(name string) ModelPricing {
+		p, ok := snap.Entry(name)
+		if !ok {
+			t.Fatalf("%s: not in the snapshot", name)
+		}
+		return p
+	}
+	h := entry("claude-haiku-5-5")
+	if h.LongFrom != 100_000 || h.InputCostPerToken != 1e-7 || h.OutputCostPerToken != 5e-7 || h.CacheReadCostPerToken != 1e-8 ||
+		h.LongInputCostPerToken != 5e-7 || h.LongOutputCostPerToken != 2.5e-6 || h.LongCacheReadCostPerToken != 5e-8 ||
+		h.LongCacheCreationCostPerToken != 6.25e-7 {
+		t.Errorf("claude-haiku-5-5 = %+v", h)
+	}
+	g := entry("gpt-6.2-sol")
+	if g.LongFrom != 272_000 || g.LongInputCostPerToken != 4e-6 || g.LongOutputCostPerToken != 1.5e-5 || g.LongCacheReadCostPerToken != 2e-7 {
+		t.Errorf("gpt-6.2-sol = %+v", g)
+	}
+	for _, c := range []struct {
+		name    string
+		in, out float64
+	}{{"claude-sonnet-5-5", 2e-6, 1e-5}, {"gemini/gemini-4-argon", 4e-6, 2e-5}} {
+		p := entry(c.name)
+		if p.Tiered() || p.InputCostPerToken != c.in || p.OutputCostPerToken != c.out {
+			t.Errorf("%s = %+v; want flat %v / %v", c.name, p, c.in, c.out)
+		}
+	}
+}
