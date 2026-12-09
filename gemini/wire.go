@@ -141,9 +141,13 @@ type usageMetadata struct {
 }
 
 // createCacheRequest is the body of a call that makes a cached content: the
-// model and the part of a request that does not change.
+// model, how long it is to live and the part of a request that does not
+// change.
 type createCacheRequest struct {
 	Model string `json:"model"`
+	// TTL is a duration as the API spells one: whole seconds with an s after
+	// them. Left out, the API keeps the content for an hour.
+	TTL string `json:"ttl,omitempty"`
 	cacheHead
 }
 
