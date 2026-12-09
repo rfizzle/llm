@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rfizzle/llm/failure"
 )
@@ -45,12 +47,33 @@ func ErrorFromBody(status int, header http.Header, raw []byte) *failure.APIError
 		message = fmt.Sprintf("HTTP %d", status)
 	}
 	return &failure.APIError{
-		Status:    status,
-		Message:   message,
-		Code:      cmpOr(e.code, e.typ),
-		Param:     e.param,
-		RequestID: header.Get("x-request-id"),
+		Status:     status,
+		Message:    message,
+		Code:       cmpOr(e.code, e.typ),
+		Param:      e.param,
+		RequestID:  header.Get("x-request-id"),
+		RetryAfter: retryAfter(header, time.Now()),
 	}
+}
+
+// retryAfter is the wait a response asked for: retry-after-ms in
+// milliseconds, else retry-after in whole seconds or as an HTTP date. Zero
+// means it named none, or named one that cannot be used.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	if ms, err := strconv.ParseInt(strings.TrimSpace(h.Get("retry-after-ms")), 10, 64); err == nil && ms >= 0 && ms <= math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(ms) * time.Millisecond
+	}
+	value := strings.TrimSpace(h.Get("retry-after"))
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if secs < 0 || secs > math.MaxInt64/int64(time.Second) {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
 }
 
 func cmpOr(a, b string) string {
