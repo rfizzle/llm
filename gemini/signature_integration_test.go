@@ -12,10 +12,9 @@ import (
 )
 
 // The hermetic tests pin what this backend sends; none can say whether the
-// real API accepts it. These do, for the two things its documentation leaves
-// open: a signature on a text part replayed on the next request, and the
-// placeholder that stands in for a function call's signature when the option
-// drops them.
+// real API accepts it. These do, for what its documentation leaves open: a
+// signature replayed on the next request, on a function call and on a text
+// part.
 //
 // They cost real requests, so they run only when pointed at a key:
 //
@@ -26,7 +25,7 @@ import (
 // ACME_GEMINI_IT_MODEL a model other than the one the backend runs its bounded
 // calls on.
 
-func signatureIntegrationProvider(t *testing.T, drop bool) (*Provider, string) {
+func signatureIntegrationProvider(t *testing.T) (*Provider, string) {
 	t.Helper()
 	key := os.Getenv("ACME_GEMINI_IT_KEY")
 	if key == "" {
@@ -37,10 +36,9 @@ func signatureIntegrationProvider(t *testing.T, drop bool) (*Provider, string) {
 		model = cheapGeminiModel
 	}
 	p, err := New(llm.ResolveOpts{
-		APIKey:                key,
-		BaseURL:               os.Getenv("ACME_GEMINI_IT_URL"),
-		Model:                 model,
-		DropThoughtSignatures: drop,
+		APIKey:  key,
+		BaseURL: os.Getenv("ACME_GEMINI_IT_URL"),
+		Model:   model,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -84,21 +82,16 @@ var weatherTool = llm.Tool{
 	Parameters:  json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`),
 }
 
-// toolRound asks for a call, answers it, and has the model reply: the second
-// request replays the first reply's function call.
-func toolRound(t *testing.T, drop bool) {
-	p, model := signatureIntegrationProvider(t, drop)
+// A call is asked for, answered, and the model replies: the second request
+// replays the first reply's function call with its signature.
+func TestSignatureIntegration_ToolRoundWithSignatures(t *testing.T) {
+	p, model := signatureIntegrationProvider(t)
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: "What is the weather in Paris? Use the tool."}}
 	first := ask(t, p, model, msgs, llm.CompletionOpts{Tools: []llm.Tool{weatherTool}, MaxTokens: 1024})
 	if len(first.message.ToolCalls) == 0 {
 		t.Fatal("the model made no call, so there is nothing to replay")
 	}
-	if drop && first.message.ToolCalls[0].Signature != "" {
-		t.Errorf("the option is on and a call kept its signature")
-	}
-	if !drop {
-		t.Logf("the call's signature is %d characters", len(first.message.ToolCalls[0].Signature))
-	}
+	t.Logf("the call's signature is %d characters", len(first.message.ToolCalls[0].Signature))
 	msgs = append(msgs, first.message, llm.Message{
 		Role: llm.RoleTool, ToolCallID: first.message.ToolCalls[0].ID, Content: "18 degrees and cloudy",
 	})
@@ -108,18 +101,11 @@ func toolRound(t *testing.T, drop bool) {
 	}
 }
 
-// With the option off, the second request carries the real signature.
-func TestSignatureIntegration_ToolRoundWithSignatures(t *testing.T) { toolRound(t, false) }
-
-// With the option on, the second request carries the placeholder in the form
-// signaturePlaceholder documents, which is what this settles.
-func TestSignatureIntegration_ToolRoundWithPlaceholder(t *testing.T) { toolRound(t, true) }
-
-// A plain exchange with the option off: when the first reply's terminal event
+// A plain exchange: when the first reply's terminal event
 // carries a signature for its text, the second request replays it and is
 // accepted.
 func TestSignatureIntegration_TextRoundReplaysItsSignature(t *testing.T) {
-	p, model := signatureIntegrationProvider(t, false)
+	p, model := signatureIntegrationProvider(t)
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: "Name a prime number between 10 and 20."}}
 	first := ask(t, p, model, msgs, llm.CompletionOpts{MaxTokens: 1024})
 	if first.message.ContentSignature == "" {
