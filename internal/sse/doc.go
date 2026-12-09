@@ -8,4 +8,7 @@
 // dropped. Either way a comment is a frame of its own, and every line read is
 // a sign the wire is alive. What a frame's data means is for the backend to
 // say.
+//
+// It also holds the failure for a reply that was no stream at all, with the
+// first bytes of what it was, so every backend says the same thing about it.
 package sse

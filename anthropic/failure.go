@@ -83,37 +83,3 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 	}
 	return 0
 }
-
-// excerptBytes bounds how much of a reply that was not a stream is quoted back.
-const excerptBytes = 256
-
-// head keeps the first bytes written to it, so a reply that turns out not to
-// be what was promised can be quoted without having been held whole.
-type head struct{ buf []byte }
-
-func (h *head) Write(p []byte) (int, error) {
-	if room := excerptBytes - len(h.buf); room > 0 {
-		h.buf = append(h.buf, p[:min(room, len(p))]...)
-	}
-	return len(p), nil
-}
-
-// notAStream is the refusal for a 200 that carried no event stream: a gateway's
-// page, a proxy's JSON, an empty body. It says what the response claimed to be
-// and how it began, which is what whoever reads it needs to find the gateway
-// that answered. The status is the 200 it came with; the words are what class
-// it takes, which is the malformed one.
-func notAStream(resp *http.Response, began *head) *failure.APIError {
-	excerpt := strings.Join(strings.Fields(strings.ToValidUTF8(string(began.buf), "")), " ")
-	if excerpt == "" {
-		excerpt = "an empty body"
-	} else if len(began.buf) >= excerptBytes {
-		excerpt += "..."
-	}
-	return &failure.APIError{
-		Status: resp.StatusCode,
-		Message: fmt.Sprintf("not a Messages API event stream: cannot unmarshal a response with Content-Type %q, which began %s",
-			resp.Header.Get("Content-Type"), excerpt),
-		RequestID: resp.Header.Get("request-id"),
-	}
-}
