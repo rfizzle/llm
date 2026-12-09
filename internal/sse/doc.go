@@ -1,6 +1,6 @@
 // Package sse reads a text/event-stream body a frame at a time.
 //
-// It is the framing the Anthropic and Gemini backends share. Read an event at
+// It is the framing every backend that reads a stream shares. Read an event at
 // a time, a blank line dispatches an event and an event the body ended in the
 // middle of is dropped. Read a data line at a time, for a dialect that sends
 // one whole JSON object per line, each newline-terminated data line is a
