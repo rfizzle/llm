@@ -119,7 +119,9 @@ tools it carries, the stream reader, the model list and the reading of a
 refusal are written once, in a package none of the three exports, so no
 backend imports another for them. A request is sent once, over `net/http`, and
 a refusal the endpoint wrote is read into the failure's status, message, code,
-parameter and request id.
+parameter, request id and the wait it asked for. The Responses backend lists
+models and reads a refusal the same way, on its key route and on the ChatGPT
+plan's.
 
 A request a chat dialect refuses is returned as the error of the call that
 opened the stream, not delivered on it, because a caller reads the first
