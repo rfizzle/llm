@@ -234,3 +234,24 @@ func TestClassify_ARequestedWaitIsClamped(t *testing.T) {
 		}
 	}
 }
+
+// A reader that fixed the class is believed over the words it quoted, which
+// are a page's and not the endpoint's verdict.
+func TestClassify_AClassTheReaderFixedIsNotSecondGuessed(t *testing.T) {
+	classify := NewClassifier("acme", "ACME_API_KEY", "")
+	for _, quoted := range []string{
+		"service unavailable, please try again later",
+		"authentication required",
+		"you exceeded your quota",
+		"the model does not exist",
+	} {
+		f, ok := As(classify(&APIError{Status: 200, Message: "not a stream, which began " + quoted, Class: ClassMalformed}))
+		if !ok || f.Class != ClassMalformed {
+			t.Errorf("%q: class %v, want %v", quoted, f, ClassMalformed)
+		}
+	}
+	// With no class fixed, the status and message still decide.
+	if f, ok := As(classify(&APIError{Status: 503, Message: "try again later"})); !ok || f.Class != ClassOverloaded {
+		t.Errorf("an unfixed class: %v", f)
+	}
+}
