@@ -120,9 +120,17 @@ type thinkingConfig struct {
 type chunk struct {
 	Candidates    []candidate    `json:"candidates"`
 	UsageMetadata *usageMetadata `json:"usageMetadata"`
+	// PromptFeedback is set when the API judged the prompt itself.
+	PromptFeedback *promptFeedback `json:"promptFeedback"`
 	// Error is set on a chunk that reports the request failing after the
 	// stream had begun.
 	Error *errorBody `json:"error"`
+}
+
+// promptFeedback is the API's verdict on a prompt. A prompt it refused to
+// answer has a block reason and no candidate at all.
+type promptFeedback struct {
+	BlockReason string `json:"blockReason"`
 }
 
 // candidate is one answer in a chunk. Only the first is ever read: the

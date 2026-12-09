@@ -29,6 +29,11 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 		a.usage = geminiUsage(c.UsageMetadata)
 	}
 	if len(c.Candidates) == 0 {
+		// A prompt the API refused to answer arrives with the reason and no
+		// candidate, and ends the reply as one the model declined.
+		if f := c.PromptFeedback; f != nil && f.BlockReason != "" && f.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
+			a.stop = llm.StopRefusal
+		}
 		return nil
 	}
 	cand := c.Candidates[0]
