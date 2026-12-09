@@ -524,6 +524,10 @@ func needsCallSignature(model string) bool {
 // start one.
 func withoutSignatures(contents []content, model string) []content {
 	kept := make([]content, 0, len(contents))
+	// dropped is set while the content before this one was removed for
+	// holding nothing but thinking. Its neighbours then meet, and two contents
+	// of one role in a row are joined so the request still takes turns.
+	dropped := false
 	for _, c := range contents {
 		var parts []part
 		for _, p := range c.Parts {
@@ -534,8 +538,15 @@ func withoutSignatures(contents []content, model string) []content {
 			parts = append(parts, p)
 		}
 		if len(parts) == 0 && len(c.Parts) > 0 {
+			dropped = true
 			continue
 		}
+		if last := len(kept) - 1; dropped && last >= 0 && kept[last].Role == c.Role {
+			kept[last].Parts = append(kept[last].Parts, parts...)
+			dropped = false
+			continue
+		}
+		dropped = false
 		c.Parts = parts
 		kept = append(kept, c)
 	}

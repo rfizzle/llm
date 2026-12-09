@@ -103,6 +103,39 @@ func TestWithoutSignatures_KeepsTheShapeOtherwise(t *testing.T) {
 	}
 }
 
+// A turn that left only thinking, as a cut or failed turn does, is removed
+// whole. The contents on either side of it then meet, and are joined when
+// they are one role, so the request never holds two of a role in a row that
+// the history did not.
+func TestWithoutSignatures_JoinsTheNeighboursOfARemovedTurn(t *testing.T) {
+	thinking := content{Role: "model", Parts: []part{{Text: "t", Thought: true}}}
+	user := func(s string) content { return content{Role: "user", Parts: []part{{Text: s}}} }
+	model := func(s string) content { return content{Role: "model", Parts: []part{{Text: s}}} }
+
+	got := withoutSignatures([]content{user("a"), thinking, user("b")}, "gemini-2.5-flash")
+	if len(got) != 1 || got[0].Role != "user" || len(got[0].Parts) != 2 ||
+		got[0].Parts[0].Text != "a" || got[0].Parts[1].Text != "b" {
+		t.Errorf("user turns around a removed turn: %+v", got)
+	}
+
+	got = withoutSignatures([]content{user("a"), model("x"), thinking, model("y"), user("b")}, "gemini-2.5-flash")
+	if len(got) != 3 || got[1].Role != "model" || len(got[1].Parts) != 2 || got[2].Parts[0].Text != "b" {
+		t.Errorf("model turns around a removed turn: %+v", got)
+	}
+
+	// Two of a role that were already side by side are left as they were.
+	got = withoutSignatures([]content{user("a"), user("b")}, "gemini-2.5-flash")
+	if len(got) != 2 {
+		t.Errorf("contents the history put together stay apart: %+v", got)
+	}
+
+	// A removed turn at the start or the end has no pair to join.
+	got = withoutSignatures([]content{thinking, user("a"), thinking}, "gemini-2.5-flash")
+	if len(got) != 1 || len(got[0].Parts) != 1 {
+		t.Errorf("a removed turn at an end: %+v", got)
+	}
+}
+
 func TestNeedsCallSignature(t *testing.T) {
 	for model, want := range map[string]bool{
 		"gemini-3.7-flash":                 true,
