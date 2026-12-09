@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestKeyTail(t *testing.T) {
@@ -178,5 +179,58 @@ func TestClassify_AnEmptyKeyRedactsNothing(t *testing.T) {
 	f, _ := As(NewClassifier("acme", "ACME_API_KEY", "")(&APIError{Status: 401, Message: msg}))
 	if f.Message != msg {
 		t.Errorf("Message = %q, want %q", f.Message, msg)
+	}
+}
+
+// What the endpoint supplies is bounded: the code, the param and the request
+// id are cut on a rune boundary, and the key is replaced before the cut so a
+// key straddling it is not left half there.
+func TestClassify_TheEndpointsFieldsAreBounded(t *testing.T) {
+	const key = "sk-live-0123456789abcdef"
+	long := strings.Repeat("x", 5000)
+	multi := strings.Repeat("é", 300) // two bytes each
+	classify := NewClassifier("acme", "ACME_API_KEY", key)
+
+	f, _ := As(classify(&APIError{Status: 400, Message: "bad", Code: long, Param: multi, RequestID: "req-1"}))
+	if f.Code != strings.Repeat("x", maxField)+"…" {
+		t.Errorf("Code = %d bytes, want %d plus the mark", len(f.Code), maxField)
+	}
+	if want := strings.Repeat("é", maxField/2) + "…"; f.Param != want {
+		t.Errorf("Param = %d bytes, want %d plus the mark, on a rune boundary", len(f.Param), len(want)-len("…"))
+	}
+	if !utf8.ValidString(f.Param) {
+		t.Error("Param was cut inside a rune")
+	}
+	if f.RequestID != "req-1" {
+		t.Errorf("a short request id changed: %q", f.RequestID)
+	}
+
+	// The key sits across the byte limit; redaction comes first, so none of
+	// it survives the cut.
+	f, _ = As(classify(&APIError{Status: 400, Message: "bad", Code: strings.Repeat("y", maxField-5) + key + long}))
+	if strings.Contains(f.Code, "sk-live") || !strings.HasPrefix(f.Code, strings.Repeat("y", maxField-5)+"[red") {
+		t.Errorf("Code = %q", f.Code)
+	}
+}
+
+// A wait is clamped to a day wherever it came from, and a number too large
+// to be a duration is not read as a negative one.
+func TestClassify_ARequestedWaitIsClamped(t *testing.T) {
+	classify := NewClassifier("acme", "ACME_API_KEY", "")
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		want time.Duration
+	}{
+		{"a header wait", &APIError{Status: 429, Message: "slow", RetryAfter: 1000 * time.Hour}, maxWait},
+		{"a prose wait", &APIError{Status: 429, Message: "try again in 99999 minutes"}, maxWait},
+		{"a prose wait past a duration", &APIError{Status: 429, Message: "try again in 99999999999999999999 minutes"}, maxWait},
+		{"a wait under the bound", &APIError{Status: 429, Message: "try again in 20s"}, 20 * time.Second},
+		{"exactly the bound", &APIError{Status: 429, Message: "slow", RetryAfter: maxWait}, maxWait},
+	} {
+		f, _ := As(classify(tc.err))
+		if f.RetryAfter != tc.want {
+			t.Errorf("%s: RetryAfter = %v, want %v", tc.name, f.RetryAfter, tc.want)
+		}
 	}
 }

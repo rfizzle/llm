@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rfizzle/llm/internal/idle"
 )
@@ -115,6 +116,16 @@ var sentinels = map[Class]error{
 // screen anyway; this keeps a provider that answers a 500 with an HTML error
 // page out of the transcript's memory as well as off its rows.
 const maxMessage = 400
+
+// maxField bounds the code, the param and the request id the endpoint
+// supplied, in bytes. Every real one is far shorter; an endpoint that sends
+// more is sending something else.
+const maxField = 256
+
+// maxWait bounds a requested wait. A provider's number is its own to write,
+// and a parse of an absurd one is centuries, which no schedule should sit
+// out.
+const maxWait = 24 * time.Hour
 
 // Failure is one classified provider call. It is the error every dialect
 // returns, so the surfaces downstream never see a raw provider error again.
@@ -278,7 +289,9 @@ func (c classifier) classify(err error) error {
 	}
 	var coded *APIError
 	if errors.As(err, &coded) {
-		f.Code, f.Param, f.RequestID = c.redact(coded.Code), c.redact(coded.Param), c.redact(coded.RequestID)
+		f.Code = boundField(c.redact(coded.Code))
+		f.Param = boundField(c.redact(coded.Param))
+		f.RequestID = boundField(c.redact(coded.RequestID))
 	}
 	f.RetryAfter = retryAfter(message)
 	// The wait the provider put on the response says it more exactly than
@@ -286,6 +299,7 @@ func (c classifier) classify(err error) error {
 	if coded != nil && coded.RetryAfter > 0 {
 		f.RetryAfter = coded.RetryAfter
 	}
+	f.RetryAfter = min(f.RetryAfter, maxWait)
 	f.Class = classOf(err, status, f.Code, message, f.RetryAfter)
 	record(f)
 	return f
@@ -577,6 +591,11 @@ func retryAfter(message string) time.Duration {
 	case "m", "min", "mins", "minute", "minutes":
 		unit = time.Minute
 	}
+	// Clamped before the conversion: a number this large overflows the
+	// duration and comes back negative.
+	if value*float64(unit) >= float64(maxWait) {
+		return maxWait
+	}
 	return time.Duration(value * float64(unit))
 }
 
@@ -663,4 +682,17 @@ func bound(message string) string {
 		return message
 	}
 	return string(runes[:maxMessage]) + "…"
+}
+
+// boundField trims a code, param or request id the endpoint supplied to
+// maxField bytes, on a rune boundary, and marks the cut the way bound does.
+func boundField(field string) string {
+	if len(field) <= maxField {
+		return field
+	}
+	cut := maxField
+	for cut > 0 && !utf8.RuneStart(field[cut]) {
+		cut--
+	}
+	return field[:cut] + "…"
 }
