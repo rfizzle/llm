@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/rfizzle/llm"
@@ -308,19 +309,33 @@ func TestFraming_ABrokenBodyFailsTheTurn(t *testing.T) {
 }
 
 // A prompt the API refuses to answer comes back with the reason it was blocked
-// and no candidate at all. That is the model declining, and not an empty
-// answer.
-func TestFraming_ABlockedPromptIsARefusal(t *testing.T) {
+// and no candidate at all. That is a failure naming the reason, and not an
+// empty answer.
+func TestFraming_ABlockedPromptIsAFailure(t *testing.T) {
 	events := rawStream(t, `data: {"promptFeedback":{"blockReason":"PROHIBITED_CONTENT","safetyRatings":[{"category":"X","probability":"HIGH"}]},"usageMetadata":{"promptTokenCount":9,"totalTokenCount":9}}`+"\n\n")
 	last := events[len(events)-1]
-	if !last.Done || last.Err != nil {
-		t.Fatalf("a refusal is a reply, not a failure: %+v", last)
+	if !last.Done || last.Err == nil {
+		t.Fatalf("a declined prompt is a failure: %+v", last)
 	}
-	if last.Stop != llm.StopRefusal {
-		t.Errorf("stop = %q, want %q", last.Stop, llm.StopRefusal)
+	if msg := last.Err.Error(); !strings.Contains(msg, "declined by the model's safety system") || !strings.Contains(msg, "PROHIBITED_CONTENT") {
+		t.Errorf("the failure names what happened and why: %q", msg)
 	}
-	if last.Usage == nil || last.Usage.PromptTokens != 9 {
-		t.Errorf("usage = %+v", last.Usage)
+	if _, ok := failure.As(last.Err); !ok {
+		t.Errorf("the failure is classified: %v", last.Err)
+	}
+}
+
+// A reply the API cut for safety fails the turn with the reason, after the
+// words that had already streamed.
+func TestFraming_ABlockedEndingIsAFailure(t *testing.T) {
+	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[{"text":"half"}]}}]}`+"\n\n"+
+		`data: {"candidates":[{"finishReason":"SAFETY"}]}`+"\n\n")
+	if events[0].Token != "half" {
+		t.Errorf("the words before the block still stream: %+v", events[0])
+	}
+	last := events[len(events)-1]
+	if !last.Done || last.Err == nil || !strings.Contains(last.Err.Error(), "(SAFETY)") {
+		t.Fatalf("a blocked ending is a failure naming the reason: %+v", last)
 	}
 }
 
