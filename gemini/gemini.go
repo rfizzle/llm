@@ -150,7 +150,7 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 	// separators and the comments this reader has no use for: what it watches
 	// for is silence on the wire (internal/idle).
 	began := &head{}
-	body := sse.NewReader(io.TeeReader(resp.Body, began), watch.Alive)
+	body := sse.NewLineReader(io.TeeReader(resp.Body, began), watch.Alive)
 	for {
 		frame, ok := body.Next()
 		if !ok {

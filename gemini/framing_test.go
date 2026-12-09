@@ -179,11 +179,28 @@ func TestFraming_TheCeilingIsNamed(t *testing.T) {
 	}
 }
 
-// An event the body ended in the middle of, with no closing blank line, is not
-// delivered: the format says a blank line dispatches an event, and a call read
-// from half an event is a call that may be half written. What arrived whole
-// before it is kept.
-func TestFraming_ATailWithNoClosingBlankLineIsDropped(t *testing.T) {
+// Each data line is a chunk as soon as its newline is read: a final line the
+// body ended after needs no blank line to follow it, and the finish reason and
+// usage it carries are not lost.
+func TestFraming_AFinalDataLineNeedsNoBlankLine(t *testing.T) {
+	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[{"text":"a"}]}}]}`+"\n\n"+
+		`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a"}}}]},"finishReason":"STOP"}]}`+"\n")
+	last := events[len(events)-1]
+	if !last.Done || last.Err != nil {
+		t.Fatalf("last %+v", last)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].Name != "read_file" {
+		t.Errorf("calls = %+v, want the call on the final line", last.ToolCalls)
+	}
+	if textOf(events) != "a" {
+		t.Errorf("text = %q", textOf(events))
+	}
+}
+
+// A fragment the body ended in the middle of, cut before its newline, is not
+// delivered: a call read from half a line is a call that may be half written.
+// What arrived whole before it is kept.
+func TestFraming_AFragmentCutBeforeItsNewlineIsDropped(t *testing.T) {
 	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[{"text":"a"}]}}]}`+"\n\n"+
 		`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a"}}}]},"finishReason":"STOP"}]}`)
 	last := events[len(events)-1]
@@ -191,7 +208,7 @@ func TestFraming_ATailWithNoClosingBlankLineIsDropped(t *testing.T) {
 		t.Fatalf("last %+v", last)
 	}
 	if len(last.ToolCalls) != 0 {
-		t.Errorf("calls = %+v, want none from an event that was never closed", last.ToolCalls)
+		t.Errorf("calls = %+v, want none from a line that was never finished", last.ToolCalls)
 	}
 	if textOf(events) != "a" {
 		t.Errorf("text = %q", textOf(events))

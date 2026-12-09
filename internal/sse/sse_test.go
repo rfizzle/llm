@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"reflect"
@@ -79,6 +80,84 @@ func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 // A body that breaks is not a body that ended.
 func TestSSE_ABrokenBodyReportsWhy(t *testing.T) {
 	r := NewReader(io.MultiReader(strings.NewReader("event: a\ndata: 1\n\n"), failingReader{io.ErrUnexpectedEOF}), func() {})
+	if _, ok := r.Next(); !ok {
+		t.Fatal("the frame before the break is lost")
+	}
+	if _, ok := r.Next(); ok {
+		t.Fatal("a frame came out of a broken body")
+	}
+	if !errors.Is(r.Err(), io.ErrUnexpectedEOF) {
+		t.Errorf("err = %v", r.Err())
+	}
+}
+
+func readLineFrames(t *testing.T, body string) (frames []Frame, lines int, err error) {
+	t.Helper()
+	r := NewLineReader(strings.NewReader(body), func() { lines++ })
+	for {
+		f, ok := r.Next()
+		if !ok {
+			return frames, lines, r.Err()
+		}
+		frames = append(frames, f)
+	}
+}
+
+func TestLineReader_Framing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []Frame
+	}{
+		{"a data line is a frame with no blank line after it", "data: 1\ndata: 2\n", []Frame{{Data: []byte("1")}, {Data: []byte("2")}}},
+		{"the event name rides the lines after it", "event: a\ndata: 1\ndata: 2\n", []Frame{{Name: "a", Data: []byte("1")}, {Name: "a", Data: []byte("2")}}},
+		{"a blank line forgets the name", "event: a\ndata: 1\n\ndata: 2\n", []Frame{{Name: "a", Data: []byte("1")}, {Data: []byte("2")}}},
+		{"carriage returns", "data: 1\r\n\r\ndata: 2\r\n", []Frame{{Data: []byte("1")}, {Data: []byte("2")}}},
+		{"no space after the colon", "data:1\n", []Frame{{Data: []byte("1")}}},
+		{"a comment is a frame of its own", ": hold\ndata: 1\n", []Frame{{Comment: true}, {Data: []byte("1")}}},
+		{"fields it has no use for", "id: 7\nretry: 100\ndata: 1\n", []Frame{{Data: []byte("1")}}},
+		{"a fragment cut before its newline is dropped", "data: 1\ndata: 2", []Frame{{Data: []byte("1")}}},
+		{"a comment cut before its newline is dropped", "data: 1\n: hol", []Frame{{Data: []byte("1")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := readLineFrames(t, tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("frames = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLineReader_EveryLineIsALifeSign(t *testing.T) {
+	_, lines, err := readLineFrames(t, ": hold\n\nevent: a\ndata: 1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines != 4 {
+		t.Errorf("lines = %d, want 4", lines)
+	}
+}
+
+func TestLineReader_ALongLineIsOneFrame(t *testing.T) {
+	long := strings.Repeat("x", 1<<20)
+	got, _, err := readLineFrames(t, "data: "+long+"\n")
+	if err != nil || len(got) != 1 || len(got[0].Data) != len(long) {
+		t.Fatalf("frames %d, err %v", len(got), err)
+	}
+}
+
+func TestLineReader_ALineOverTheCapEndsTheBodyWithAnError(t *testing.T) {
+	got, _, err := readLineFrames(t, "data: 1\ndata: "+strings.Repeat("x", maxLine+1)+"\n")
+	if !errors.Is(err, bufio.ErrTooLong) || len(got) != 1 {
+		t.Fatalf("frames %d, err %v", len(got), err)
+	}
+}
+
+func TestLineReader_ABrokenBodyReportsWhy(t *testing.T) {
+	r := NewLineReader(io.MultiReader(strings.NewReader("data: 1\n"), failingReader{io.ErrUnexpectedEOF}), func() {})
 	if _, ok := r.Next(); !ok {
 		t.Fatal("the frame before the break is lost")
 	}

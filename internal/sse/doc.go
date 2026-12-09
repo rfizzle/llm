@@ -1,7 +1,11 @@
 // Package sse reads a text/event-stream body a frame at a time.
 //
-// It is the framing the Anthropic and Gemini backends share: a blank line
-// dispatches an event, an event the body ended in the middle of is dropped, a
-// comment is a frame of its own, and every line read is a sign the wire is
-// alive. What a frame's data means is for the backend to say.
+// It is the framing the Anthropic and Gemini backends share. Read an event at
+// a time, a blank line dispatches an event and an event the body ended in the
+// middle of is dropped. Read a data line at a time, for a dialect that sends
+// one whole JSON object per line, each newline-terminated data line is a
+// frame as soon as it is read and a line the body ended in the middle of is
+// dropped. Either way a comment is a frame of its own, and every line read is
+// a sign the wire is alive. What a frame's data means is for the backend to
+// say.
 package sse
