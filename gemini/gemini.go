@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -207,7 +206,7 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 	// streamed before a blocked ending have been delivered; the turn still
 	// fails.
 	if acc.stop == llm.StopRefusal {
-		fail(errors.New(geminiRefusal(acc.declined)))
+		fail(&failure.APIError{Message: geminiRefusal(acc.declined), Class: failure.ClassDeclined})
 		return
 	}
 
