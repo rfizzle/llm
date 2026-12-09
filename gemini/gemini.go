@@ -148,7 +148,8 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 	// Every line pushes the idle deadline forward, including the blank
 	// separators and the comments this reader has no use for: what it watches
 	// for is silence on the wire (internal/idle).
-	body := sse.NewReader(resp.Body, watch.Alive)
+	began := &head{}
+	body := sse.NewReader(io.TeeReader(resp.Body, began), watch.Alive)
 	for {
 		frame, ok := body.Next()
 		if !ok {
@@ -178,6 +179,15 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 	// deadline is asked before the round is called finished.
 	if err := watch.Err(body.Err()); err != nil {
 		fail(err)
+		return
+	}
+
+	// A reply that carried no chunk was not the stream it was asked for,
+	// whatever its status said: a gateway's page and an empty body both end the
+	// loop above without an error, and reporting either as an empty answer
+	// would be the model saying nothing.
+	if !acc.started {
+		fail(notAStream(resp, began))
 		return
 	}
 

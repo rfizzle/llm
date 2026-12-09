@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/failure"
@@ -221,5 +222,49 @@ func TestFailure_ATransportErrorIsTheNetworkAndHoldsNoKey(t *testing.T) {
 	}
 	if f, ok := failure.As(streamErr); !ok || f.Class != failure.ClassNetwork {
 		t.Errorf("failure = %v", f)
+	}
+}
+
+// A 200 that is not an event stream is not an empty answer. Whatever answered
+// — a proxy's JSON, a captive portal's page, nothing at all — is named, so the
+// failure says where to look, and it is classed as the reply not being the
+// shape that was promised.
+func TestFailure_AReplyThatIsNotAnEventStream(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body string
+		wantInMessage           []string
+	}{
+		{"a JSON body", "application/json", `{"candidates":[],"modelVersion":"gemini-x"}`, []string{"application/json", `"modelVersion"`}},
+		{"a page", "text/html; charset=utf-8", "<html>\n<body>Sign in to continue</body>\n</html>", []string{"text/html", "Sign in to continue"}},
+		{"nothing at all", "text/event-stream", "", []string{"text/event-stream", "an empty body"}},
+		{"only comments", "text/event-stream", ": hold\n\n: hold\n\n", []string{"text/event-stream", ": hold"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := notStream(t, tc.contentType, tc.body)
+			if f.Class != failure.ClassMalformed || f.Status != 200 {
+				t.Errorf("class %q, status %d", f.Class, f.Status)
+			}
+			for _, want := range tc.wantInMessage {
+				if !strings.Contains(f.Message, want) {
+					t.Errorf("message %q does not say %q", f.Message, want)
+				}
+			}
+		})
+	}
+}
+
+func notStream(t *testing.T, contentType, body string) (*failure.Failure, int32) {
+	t.Helper()
+	return refusal(t, 200, map[string]string{"Content-Type": contentType}, body)
+}
+
+// The excerpt is bounded, however much the gateway wrote.
+func TestFailure_TheExcerptOfAReplyIsBounded(t *testing.T) {
+	f, _ := notStream(t, "text/html", strings.Repeat("é", 10000))
+	if len(f.Message) > 1024 {
+		t.Errorf("the message is %d bytes, want the excerpt bounded", len(f.Message))
+	}
+	if !utf8.ValidString(f.Message) {
+		t.Error("the excerpt was cut inside a character")
 	}
 }

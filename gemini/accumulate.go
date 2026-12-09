@@ -16,11 +16,15 @@ type accumulator struct {
 	reasoning []llm.ReasoningBlock
 	usage     *llm.Usage
 	stop      llm.StopReason
+	// started is set by the first chunk. A reply that never had one was not
+	// the stream it was asked for.
+	started bool
 }
 
 // apply takes one chunk and returns the events it adds, in the order its parts
 // came.
 func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
+	a.started = true
 	if c.UsageMetadata != nil {
 		a.usage = geminiUsage(c.UsageMetadata)
 	}
