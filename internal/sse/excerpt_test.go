@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/rfizzle/llm/failure"
 )
 
 func notAStream(t *testing.T, body, key string) string {
@@ -82,5 +84,30 @@ func TestNotAStream_ALongKeyAtTheBoundaryIsNeverQuotedInPart(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
 	if got := NotAStream(resp, h, "Test API", key).Message; strings.Contains(got, "kkkk") {
 		t.Errorf("a key cut by the buffer was quoted: %q", got)
+	}
+}
+
+// The class is the malformed one whatever the quoted body says; left to the
+// message, a page saying "try again later" would be retried as overloaded.
+func TestNotAStream_TheClassIsFixed(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}}
+	h := NewHead("")
+	_, _ = h.Write([]byte("<html>Service unavailable, please try again later</html>"))
+	if got := NotAStream(resp, h, "Test API", "").Class; got != failure.ClassMalformed {
+		t.Errorf("class %q, want %q", got, failure.ClassMalformed)
+	}
+}
+
+// A reply that was an event stream and held no event is not told it was not
+// one.
+func TestNotAStream_AnEventStreamWithNoEventIsSaidSo(t *testing.T) {
+	for _, contentType := range []string{"text/event-stream", "Text/Event-Stream; charset=utf-8"} {
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}}
+		h := NewHead("")
+		_, _ = h.Write([]byte("data: [DONE]\n\n"))
+		got := NotAStream(resp, h, "Test API", "").Message
+		if !strings.HasPrefix(got, "an empty Test API event stream") || strings.Contains(got, "not a") || !strings.Contains(got, "data: [DONE]") {
+			t.Errorf("%s: %q", contentType, got)
+		}
 	}
 }
