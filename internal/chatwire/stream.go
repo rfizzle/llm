@@ -12,6 +12,7 @@ import (
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/cache"
+	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/sse"
 )
@@ -350,6 +351,11 @@ func chatUsage(u *chunkUsage) *llm.Usage {
 	return usage
 }
 
+// declined is what a filtered reply says: the sentence every backend uses
+// for a reply the model's provider declined, and the reason this dialect
+// names.
+const declined = "request was declined by the model's safety system (content_filter)"
+
 // terminal is the event that ends the stream, whichever of the two endings got
 // here: the usage chunk that follows the finish reason, or the body running out
 // under it — which is also the ending of a gateway that sends no usage at all,
@@ -367,6 +373,12 @@ func chatUsage(u *chunkUsage) *llm.Usage {
 // reach a tool as input the model never wrote. The stop reason is the one the
 // stream named, so a round that ended as a tool round may carry no calls.
 func (r *round) terminal() llm.StreamEvent {
+	// A reply the endpoint filtered is a failure that says so, as a declined
+	// reply is on every other dialect, and not a finished reply with nothing
+	// in it. Words that streamed before the filter have been delivered.
+	if r.stop == llm.StopRefusal {
+		return llm.StreamEvent{Err: r.classify(&failure.APIError{Message: declined, RequestID: r.requestID}), Done: true}
+	}
 	calls := r.toolCalls.calls()
 	if r.stopped && r.stop != llm.StopLength {
 		calls = named(calls)

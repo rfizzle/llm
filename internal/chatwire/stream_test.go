@@ -77,6 +77,22 @@ func TestStream_AToolRoundArrivesWhole(t *testing.T) {
 	}
 }
 
+// A reply the endpoint filtered fails the turn and says why, after the words
+// that had already streamed.
+func TestStream_AFilteredReplyIsAFailure(t *testing.T) {
+	events := readStream(t, data(hi, `{"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}`, "[DONE]"))
+	if text(events) != "hi" {
+		t.Errorf("the words before the filter still stream: %q", text(events))
+	}
+	last := events[len(events)-1]
+	if !last.Done || last.Err == nil || !strings.Contains(last.Err.Error(), "declined by the model's safety system (content_filter)") {
+		t.Fatalf("a filtered reply is a failure naming the reason: %+v", last)
+	}
+	if _, ok := failure.As(last.Err); !ok {
+		t.Errorf("the failure is classified: %v", last.Err)
+	}
+}
+
 // Each data line is read as it arrives: a gateway that writes no blank line
 // between chunks, or ends the body on a line with its newline and nothing
 // after it, loses nothing. What the body was cut in the middle of is dropped.
