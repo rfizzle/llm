@@ -141,11 +141,13 @@ type candidate struct {
 }
 
 // usageMetadata is a chunk's token counts. The cached count is left out of the
-// response when it is zero.
+// response when it is zero. The candidates' count leaves out the tokens the
+// model spent thinking, which are counted apart and billed as output.
 type usageMetadata struct {
 	PromptTokenCount        int `json:"promptTokenCount"`
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 }
 
 // createCacheRequest is the body of a call that makes a cached content: the

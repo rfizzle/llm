@@ -83,13 +83,14 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 	return events
 }
 
-// geminiUsage is a chunk's usage in Usage's terms. The cached count is left
-// out of the response when it is zero, so only a positive one says the field
-// was there.
+// geminiUsage is a chunk's usage in Usage's terms. The tokens the model spent
+// thinking are counted apart from the candidates' and billed as output, so they
+// are part of the completion. The cached count is left out of the response when
+// it is zero, so only a positive one says the field was there.
 func geminiUsage(u *usageMetadata) *llm.Usage {
 	usage := &llm.Usage{
 		PromptTokens:     u.PromptTokenCount,
-		CompletionTokens: u.CandidatesTokenCount,
+		CompletionTokens: u.CandidatesTokenCount + u.ThoughtsTokenCount,
 		CachedTokens:     u.CachedContentTokenCount,
 	}
 	if usage.CachedTokens > 0 {
