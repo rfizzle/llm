@@ -52,13 +52,15 @@ lint: ## Run golangci-lint
 docs-check: ## Verify docs links and citations resolve, paths and make targets exist, and no work-item id leaks
 	@$(HERMETIC_ENV) $(GOCMD) run ./scripts/docscheck
 
-# The Anthropic backend speaks the API over net/http and links nothing outside
-# this module. A go list failure fails the target; it is not read as an empty
-# answer.
-deps-check: ## Fail if the Anthropic backend links a package outside this module
-	@deps="$$($(HERMETIC_ENV) $(GOCMD) list -mod=readonly -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./anthropic)" || exit 1; \
-	foreign="$$(printf '%s\n' "$$deps" | grep -v -e '^$$' -e '^github.com/rfizzle/llm$$' -e '^github.com/rfizzle/llm/' || true)"; \
-	if [ -n "$$foreign" ]; then echo "The Anthropic backend links packages outside this module:"; echo "$$foreign"; exit 1; fi
+# The Anthropic and Gemini backends speak their APIs over net/http and link
+# nothing outside this module. A go list failure fails the target; it is not
+# read as an empty answer.
+deps-check: ## Fail if the Anthropic or Gemini backend links a package outside this module
+	@for name in anthropic gemini; do \
+		deps="$$($(HERMETIC_ENV) $(GOCMD) list -mod=readonly -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./$$name)" || exit 1; \
+		foreign="$$(printf '%s\n' "$$deps" | grep -v -e '^$$' -e '^github.com/rfizzle/llm$$' -e '^github.com/rfizzle/llm/' || true)"; \
+		if [ -n "$$foreign" ]; then echo "The $$name backend links packages outside this module:"; echo "$$foreign"; exit 1; fi; \
+	done
 
 skills-sync: ## Refresh the shared skills from $(SKILLS_SOURCE); add new ones with SKILLS="a b" (local only)
 	@$(SKILLS_SOURCE)/scripts/sync -C . $(SKILLS)
