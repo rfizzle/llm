@@ -4,6 +4,36 @@ All notable changes to this module are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the module is
 versioned by tags.
 
+## [0.11.0] - 2026-12-09
+
+### Added
+
+- `failure.ClassDeclined` and `failure.ErrDeclined`, the class of a reply the
+  provider declined. Every backend sets it on a refusal, a blocked prompt or
+  a content filter, so an application can tell one from an unknown failure
+  with `errors.Is`. It is not recoverable, and words that streamed before it
+  are not a reply to continue.
+
+### Changed
+
+- A reply the provider declined ends the turn in a failure that says why, on
+  every backend. The Anthropic backend already did this. The Gemini backend
+  now does for a prompt the API blocked and for a reply it ended on a safety,
+  recitation, blocklist, prohibited-content or protected-identifier reason;
+  the chat-completions backends and the Responses backend now do for a
+  content filter. The message is "request was declined by the model's safety
+  system" followed by the reason. Words that streamed before it are still
+  delivered. These turns used to end as a finished reply with the
+  `StopRefusal` stop reason, which no backend delivers any more; the constant
+  stays.
+
+### Removed
+
+- `ResolveOpts.DropThoughtSignatures`, added in 0.10.0. The gateway it was
+  meant for carries the signature inside the tool-call id on the
+  chat-completions wire, which the option never touched. Thought signatures
+  are carried and replayed as before, `ContentSignature` included.
+
 ## [0.10.0] - 2026-12-09
 
 ### Added
