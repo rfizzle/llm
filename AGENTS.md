@@ -39,7 +39,7 @@ rule); `sound-patterns` settles style (default to what the Go stdlib does).
 | Test one package | `go test ./<pkg>` |
 | Integration tests (network or credentials) | `make integration` |
 | Docs links, paths, targets and ids | `make docs-check` |
-| The Anthropic backend links only this module | `make deps-check` |
+| The Anthropic and Gemini backends link only this module | `make deps-check` |
 | Shared skills match their source | `make skills-check` |
 | Refresh shared skills from `../skills` | `make skills-sync` |
 | Regenerate the built-in model-data snapshot | `make model-data` |
