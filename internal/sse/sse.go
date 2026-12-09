@@ -30,6 +30,9 @@ type Reader struct {
 	// included: what the idle deadline watches for is silence on the wire.
 	alive func()
 
+	// byLine delivers each data line as a frame of its own (NewLineReader).
+	byLine bool
+
 	name    string
 	data    []byte
 	hasData bool
@@ -42,6 +45,30 @@ func NewReader(r io.Reader, alive func()) *Reader {
 	return &Reader{scan: scan, alive: alive}
 }
 
+// NewLineReader reads r a data line at a time, for the dialects that send one
+// whole JSON object per data line and so do not depend on a blank line
+// arriving: each newline-terminated data line is a frame as soon as it is
+// read, carrying the most recent event name if one was seen. A blank line only
+// forgets that name, a comment is a frame, and a last fragment the body ended
+// in the middle of is dropped, not delivered half-read. Alive and the line cap
+// are as NewReader's.
+func NewLineReader(r io.Reader, alive func()) *Reader {
+	scan := bufio.NewScanner(r)
+	scan.Buffer(make([]byte, 0, 4096), maxLine)
+	scan.Split(scanTerminatedLines)
+	return &Reader{scan: scan, alive: alive, byLine: true}
+}
+
+// scanTerminatedLines is bufio.ScanLines without its last token: bytes the
+// body ended after, with no newline, are not a line.
+func scanTerminatedLines(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	i := bytes.IndexByte(data, '\n')
+	if i < 0 {
+		return 0, nil, nil
+	}
+	return i + 1, bytes.TrimSuffix(data[:i], []byte("\r")), nil
+}
+
 // Next returns the next frame and false once the body has ended. An event is
 // dispatched by the blank line that closes it, so one the body ended in the
 // middle of is dropped, not delivered half-read.
@@ -49,6 +76,12 @@ func (r *Reader) Next() (frame Frame, ok bool) {
 	for r.scan.Scan() {
 		r.alive()
 		line := r.scan.Bytes()
+		if r.byLine {
+			if frame, ok := r.nextLine(line); ok {
+				return frame, true
+			}
+			continue
+		}
 		if len(line) == 0 {
 			if r.name == "" && !r.hasData {
 				continue
@@ -76,6 +109,29 @@ func (r *Reader) Next() (frame Frame, ok bool) {
 			r.data = append(r.data, value...)
 			r.hasData = true
 		}
+	}
+	return Frame{}, false
+}
+
+// nextLine reads one line in the line way: a frame for a data line or a
+// comment, nothing for anything else.
+func (r *Reader) nextLine(line []byte) (Frame, bool) {
+	if len(line) == 0 {
+		r.name = ""
+		return Frame{}, false
+	}
+	field, value, _ := bytes.Cut(line, []byte(":"))
+	if len(value) > 0 && value[0] == ' ' {
+		value = value[1:]
+	}
+	switch string(field) {
+	case "":
+		return Frame{Comment: true}, true
+	case "event":
+		r.name = string(value)
+	case "data":
+		// The scanner reuses its buffer for the next line.
+		return Frame{Name: r.name, Data: append([]byte(nil), value...)}, true
 	}
 	return Frame{}, false
 }
