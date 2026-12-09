@@ -168,4 +168,14 @@ type errorBody struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Status  string `json:"status"`
+	// Details are the typed notes an error carries. Only the one that names a
+	// wait is read.
+	Details []errorDetail `json:"details"`
+}
+
+// errorDetail is one of an error's details. The API writes a retry delay as a
+// duration string in seconds, such as "34s" or "34.5s".
+type errorDetail struct {
+	Type       string `json:"@type"`
+	RetryDelay string `json:"retryDelay"`
 }

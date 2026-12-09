@@ -602,8 +602,8 @@ type APIError struct {
 	Code      string
 	Param     string
 	RequestID string
-	// RetryAfter is the wait the endpoint asked for in its response headers,
-	// zero where it named none. It is preferred to the wait read out of the
+	// RetryAfter is the wait the endpoint asked for in its response headers
+	// or its error details, zero where it named none. It is preferred to the wait read out of the
 	// message's prose.
 	RetryAfter time.Duration
 }

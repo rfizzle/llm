@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,7 +44,7 @@ func httpError(resp *http.Response) *failure.APIError {
 		Status:     resp.StatusCode,
 		Message:    message,
 		Code:       envelope.Error.Status,
-		RetryAfter: retryAfter(resp.Header, time.Now()),
+		RetryAfter: cmp.Or(retryAfter(resp.Header, time.Now()), retryDelay(envelope.Error.Details)),
 	}
 }
 
@@ -58,7 +59,22 @@ func streamError(e *errorBody) *failure.APIError {
 	if message == "" {
 		message = "the stream reported an error"
 	}
-	return &failure.APIError{Status: e.Code, Message: message, Code: e.Status}
+	return &failure.APIError{Status: e.Code, Message: message, Code: e.Status, RetryAfter: retryDelay(e.Details)}
+}
+
+// retryDelay is the wait the error's details ask for: the retry delay of the
+// one that names it, which is a duration in seconds with an s after it. Zero
+// means no detail named one, or one named a wait that cannot be used.
+func retryDelay(details []errorDetail) time.Duration {
+	for _, d := range details {
+		if !strings.HasSuffix(d.Type, "RetryInfo") {
+			continue
+		}
+		if delay, err := time.ParseDuration(strings.TrimSpace(d.RetryDelay)); err == nil && delay > 0 {
+			return delay
+		}
+	}
+	return 0
 }
 
 // retryAfter is the wait a response asked for in retry-after, in whole seconds

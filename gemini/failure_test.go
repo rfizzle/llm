@@ -315,3 +315,52 @@ func TestFailure_AnErrorWithNoMessage(t *testing.T) {
 		t.Errorf("failure = %+v", f)
 	}
 }
+
+// The wait a 429 asks for is in its details, as a duration in seconds, where
+// the API sends no retry-after header; and a header, where there is one, is the
+// one the response meant.
+func TestFailure_RetryInfoDetail(t *testing.T) {
+	body := func(delay string) string {
+		return `{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[` +
+			`{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"x"}]},` +
+			`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":` + quote(delay) + `}]}}`
+	}
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+		delay  string
+		want   time.Duration
+	}{
+		{"whole seconds", nil, "34s", 34 * time.Second},
+		{"fractional seconds", nil, "34.5s", 34500 * time.Millisecond},
+		{"the header outranks the detail", map[string]string{"Retry-After": "5"}, "34s", 5 * time.Second},
+		{"garbage", nil, "soon", 0},
+		{"negative", nil, "-3s", 0},
+		{"empty", nil, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := refusal(t, 429, tc.header, body(tc.delay))
+			if f.RetryAfter != tc.want {
+				t.Errorf("RetryAfter = %v, want %v", f.RetryAfter, tc.want)
+			}
+		})
+	}
+}
+
+// An error the stream reports carries its details' wait the same way.
+func TestFailure_RetryInfoOnAMidStreamError(t *testing.T) {
+	events := rawStream(t, `data: {"error":{"code":429,"message":"slow down","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}]}}`+"\n\n")
+	f, ok := failure.As(events[len(events)-1].Err)
+	if !ok || f.RetryAfter != 12*time.Second {
+		t.Errorf("failure = %+v", f)
+	}
+}
+
+// A detail that is not an object does not hide the ones that are, nor the
+// refusal itself.
+func TestFailure_ADetailOfAnotherShape(t *testing.T) {
+	f, _ := refusal(t, 429, nil, `{"error":{"code":429,"message":"slow down","status":"RESOURCE_EXHAUSTED","details":["odd",{"@type":"x.RetryInfo","retryDelay":"3s"}]}}`)
+	if f.Message != "slow down" || f.RetryAfter != 3*time.Second {
+		t.Errorf("message %q, RetryAfter %v", f.Message, f.RetryAfter)
+	}
+}
