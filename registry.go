@@ -31,6 +31,13 @@ type ResolveOpts struct {
 	// before the turn fails, as the file spells it: zero for unset, and any
 	// negative to remove the deadline (internal/idle).
 	StreamIdleSeconds int
+	// DropThoughtSignatures makes the Gemini backend neither keep nor send
+	// the thought signatures the API attaches to a reply, for a gateway in
+	// front of it that mishandles them. It is off by default. Only the
+	// `gemini` factory reads it; every other dialect ignores it. The one
+	// signature still sent is the documented placeholder on a function call
+	// the API would refuse without one.
+	DropThoughtSignatures bool
 }
 
 type ProviderDefaults struct {
