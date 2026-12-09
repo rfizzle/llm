@@ -280,13 +280,13 @@ func (c classifier) classify(err error) error {
 	if errors.As(err, &coded) {
 		f.Code, f.Param, f.RequestID = c.redact(coded.Code), c.redact(coded.Param), c.redact(coded.RequestID)
 	}
-	f.Class = classOf(err, status, f.Code, message)
 	f.RetryAfter = retryAfter(message)
 	// The wait the provider put on the response says it more exactly than
 	// the prose of its message does, so it is preferred where it is there.
 	if coded != nil && coded.RetryAfter > 0 {
 		f.RetryAfter = coded.RetryAfter
 	}
+	f.Class = classOf(err, status, f.Code, message, f.RetryAfter)
 	record(f)
 	return f
 }
@@ -324,8 +324,11 @@ func record(f *Failure) {
 // plan route's codes split one status into answers that need different
 // remedies; the status is asked after that because a provider that answered
 // at all is more authoritative than its prose; the prose is last, for the
-// dialects that hand back nothing else.
-func classOf(err error, status int, code, message string) Class {
+// dialects that hand back nothing else. A 429 that names a wait is a rate
+// limit whatever its wording, because quota means waiting will not help and
+// the provider has said how long to wait; that is asked after the code, so
+// the plan route's codes still decide first.
+func classOf(err error, status int, code, message string, wait time.Duration) Class {
 	if errors.Is(err, idle.ErrStreamIdle) {
 		// The connection died on the way back, which is what the class
 		// already says — and it is one of the three the retry schedule waits
@@ -338,6 +341,9 @@ func classOf(err error, status int, code, message string) Class {
 	}
 	if class, ok := classFromCode(code); ok {
 		return class
+	}
+	if status == 429 && wait > 0 {
+		return ClassRateLimit
 	}
 	if status > 0 {
 		if class, ok := classFromStatus(status, message); ok {

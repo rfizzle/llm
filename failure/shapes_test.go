@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/rfizzle/llm/failure"
 )
@@ -305,6 +306,29 @@ func TestClassify_WritesTheRefusalToTheLog(t *testing.T) {
 	for _, secret := range []string{"sk-live-abcd4f9c", "4f9c", "OPENAI_API_KEY"} {
 		if strings.Contains(written, secret) {
 			t.Errorf("the log carries %q:\n%s", secret, written)
+		}
+	}
+}
+
+// A 429 that names a wait is a rate limit whatever its wording, because
+// quota means waiting will not help; one that names none keeps its wording.
+func TestClassify_ARequestedWaitMakesA429ARateLimit(t *testing.T) {
+	classify := failure.NewClassifier("openai", "OPENAI_API_KEY", "")
+	for _, tc := range []struct {
+		name string
+		err  *failure.APIError
+		want failure.Class
+	}{
+		{"quota wording and a header wait", &failure.APIError{Status: 429, Message: "You exceeded your current quota", RetryAfter: 30 * time.Second}, failure.ClassRateLimit},
+		{"quota wording and a prose wait", &failure.APIError{Status: 429, Message: "You exceeded your current quota. Please retry in 34.5s"}, failure.ClassRateLimit},
+		{"quota wording and no wait", &failure.APIError{Status: 429, Message: "You exceeded your current quota"}, failure.ClassQuota},
+		{"insufficient_quota and no wait", &failure.APIError{Status: 429, Code: "insufficient_quota", Message: "You exceeded your current quota, please check your plan and billing details"}, failure.ClassQuota},
+		{"a wait on another status changes nothing", &failure.APIError{Status: 402, Message: "payment required, retry in 5s"}, failure.ClassQuota},
+		{"the plan route's code still decides first", &failure.APIError{Status: 429, Code: "subscription_sharing_usage_limit_exceeded", Message: "spent", RetryAfter: time.Minute}, failure.ClassUsageLimit},
+	} {
+		f, ok := failure.As(classify(tc.err))
+		if !ok || f.Class != tc.want {
+			t.Errorf("%s: class = %v, want %v", tc.name, f, tc.want)
 		}
 	}
 }
