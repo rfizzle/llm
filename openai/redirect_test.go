@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/rfizzle/llm"
+	"github.com/rfizzle/llm/decision"
 	"github.com/rfizzle/llm/internal/llmtest"
 )
 
@@ -19,6 +20,16 @@ func TestRedirect_IsRefusedNotFollowed(t *testing.T) {
 			return err
 		}
 		_, _, _, err = llmtest.Drain(t, ch)
+		return err
+	})
+}
+
+// The exported Decisions call is held to the same rule, over whatever client
+// the caller hands it.
+func TestRedirect_DecisionsIsRefusedNotFollowed(t *testing.T) {
+	llmtest.RefusesRedirect(t, func(client *http.Client, baseURL string) error {
+		_, err := PostDecisions(context.Background(), client, baseURL+"/v1", "test-key", "acme",
+			decision.Request{Model: "m", Input: "hi"})
 		return err
 	})
 }
