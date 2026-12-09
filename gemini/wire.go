@@ -120,6 +120,9 @@ type thinkingConfig struct {
 type chunk struct {
 	Candidates    []candidate    `json:"candidates"`
 	UsageMetadata *usageMetadata `json:"usageMetadata"`
+	// Error is set on a chunk that reports the request failing after the
+	// stream had begun.
+	Error *errorBody `json:"error"`
 }
 
 // candidate is one answer in a chunk. Only the first is ever read: the
@@ -160,6 +163,9 @@ type cachedContent struct {
 
 // errorBody is the API's account of a refusal.
 type errorBody struct {
+	// Code is the HTTP status the failure would have had. An error on an
+	// open stream has no status of its own, so this is the only one there is.
+	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Status  string `json:"status"`
 }

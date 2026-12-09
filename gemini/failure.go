@@ -47,6 +47,20 @@ func httpError(resp *http.Response) *failure.APIError {
 	}
 }
 
+// streamError turns an error on an open stream into the refusal it carries. The
+// response was a 200 when it began, so the status is the one the error names
+// in its own body, which is what the classifier's table of statuses needs.
+func streamError(e *errorBody) *failure.APIError {
+	message := e.Message
+	if message == "" {
+		message = e.Status
+	}
+	if message == "" {
+		message = "the stream reported an error"
+	}
+	return &failure.APIError{Status: e.Code, Message: message, Code: e.Status}
+}
+
 // retryAfter is the wait a response asked for in retry-after, in whole seconds
 // or as an HTTP date. Zero means it named none, or named one that cannot be
 // used.
