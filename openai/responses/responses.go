@@ -375,10 +375,11 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 	// there is to time out (internal/idle).
 	ctx, watch := o.Guard(ctx)
 
-	resp, err := o.send(ctx, http.MethodPost, "/responses", body, "text/event-stream")
+	resp, bearer, err := o.send(ctx, http.MethodPost, "/responses", body, "text/event-stream")
+	classify := o.classifierFor(bearer)
 	if err != nil {
 		defer watch.Stop()
-		return nil, o.classify(watch.Err(err))
+		return nil, classify(watch.Err(err))
 	}
 	if resp.StatusCode != http.StatusOK {
 		// The deadline is not asked here, and this is the one path where it
@@ -386,9 +387,9 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		// request is what the status says and never the wire going quiet.
 		defer watch.Stop()
 		defer resp.Body.Close()
-		return nil, o.classify(httpError(resp))
+		return nil, classify(httpError(resp))
 	}
-	return streamResponses(resp, o.classify, watch, rename, o.apiKey), nil
+	return streamResponses(resp, classify, watch, rename, bearer), nil
 }
 
 // send makes one request with this route's bearer. On the plan route a 401
@@ -401,25 +402,50 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 //
 // A failure to get a token at all comes back already classified; any other
 // error is the transport's, for the caller to classify with its deadline.
-func (o *Provider) send(ctx context.Context, method, path string, body []byte, accept string) (*http.Response, error) {
+//
+// The bearer returned is the one the response answers, which after a refresh
+// is not the one the call began with; it is for the caller to redact that
+// request's failures with (classifierFor) and is not kept.
+func (o *Provider) send(ctx context.Context, method, path string, body []byte, accept string) (*http.Response, string, error) {
 	bearer, err := o.bearer(ctx, "")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	resp, err := o.do(ctx, method, path, body, accept, bearer)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized || o.route != routeChatGPTPlan {
-		return resp, err
+		return resp, bearer, err
 	}
 	next, err := o.bearer(ctx, bearer)
 	if err != nil {
 		resp.Body.Close()
-		return nil, err
+		return nil, bearer, err
 	}
 	if next == bearer {
-		return resp, nil
+		return resp, bearer, nil
 	}
 	resp.Body.Close()
-	return o.do(ctx, method, path, body, accept, next)
+	resp, err = o.do(ctx, method, path, body, accept, next)
+	return resp, next, err
+}
+
+// classifierFor is the classifier for one request that went under bearer. On
+// the key route the provider's own is already bound to that key; on the plan
+// route the credential is the source's token, which only the request knows,
+// so a classifier is bound to it for that request alone.
+func (o *Provider) classifierFor(bearer string) func(error) error {
+	if o.route != routeChatGPTPlan || bearer == "" {
+		return o.classify
+	}
+	classify := failure.NewClassifier(o.name, chatGPTKeyEnv(), bearer)
+	return func(err error) error {
+		err = classify(err)
+		// The plan's token is not a key a person typed, so no part of it is
+		// offered back as one.
+		if f, ok := failure.As(err); ok {
+			f.KeyTail = ""
+		}
+		return err
+	}
 }
 
 // bearer is the token a request goes under: the key on the key route, the

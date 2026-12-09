@@ -192,7 +192,7 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, 
 		// Every line pushes the idle deadline forward, the blank separators
 		// and the comments this loop goes on to ignore included: what it
 		// watches for is silence on the wire (internal/idle).
-		began := &sse.Head{}
+		began := sse.NewHead(key)
 		body := sse.NewLineReader(io.TeeReader(resp.Body, began), watch.Alive)
 		for {
 			frame, ok := body.Next()

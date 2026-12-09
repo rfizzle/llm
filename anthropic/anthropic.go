@@ -253,7 +253,7 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	// Every line pushes the idle deadline forward, including the blank
 	// separators and the comments this reader has no use for: what it watches
 	// for is silence on the wire (internal/idle).
-	began := &sse.Head{}
+	began := sse.NewHead(a.apiKey)
 	body := sse.NewReader(io.TeeReader(resp.Body, began), watch.Alive)
 	for {
 		frame, ok := body.Next()

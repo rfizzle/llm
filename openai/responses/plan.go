@@ -274,22 +274,23 @@ type planModel struct {
 // ask a picker to keep. The slugs are the answer; the display names are
 // kept for the picker to draw (ModelLabels).
 func (o *Provider) planModels(ctx context.Context) ([]string, error) {
-	resp, err := o.send(ctx, http.MethodGet, "/models", nil, "application/json")
+	resp, bearer, err := o.send(ctx, http.MethodGet, "/models", nil, "application/json")
+	classify := o.classifierFor(bearer)
 	if err != nil {
-		return nil, o.classify(err)
+		return nil, classify(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, o.classify(httpError(resp))
+		return nil, classify(httpError(resp))
 	}
 	var body struct {
 		Models *[]planModel `json:"models"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPlanCatalog)).Decode(&body); err != nil {
-		return nil, o.classify(fmt.Errorf("unrecognized catalog shape: %w", err))
+		return nil, classify(fmt.Errorf("unrecognized catalog shape: %w", err))
 	}
 	if body.Models == nil {
-		return nil, o.classify(errors.New("unrecognized catalog shape: no models list"))
+		return nil, classify(errors.New("unrecognized catalog shape: no models list"))
 	}
 	var slugs []string
 	labels := map[string]string{}

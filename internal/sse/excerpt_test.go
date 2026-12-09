@@ -8,7 +8,7 @@ import (
 
 func notAStream(t *testing.T, body, key string) string {
 	t.Helper()
-	h := &Head{}
+	h := NewHead(key)
 	_, _ = h.Write([]byte(body))
 	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}}
 	f := NotAStream(resp, h, "Test API", key)
@@ -61,5 +61,26 @@ func TestNotAStream_TheConfiguredKeyIsRedactedAndOnlyThat(t *testing.T) {
 	}
 	if got := notAStream(t, other, ""); !strings.Contains(got, other) {
 		t.Errorf("with no key configured the body was changed: %q", got)
+	}
+}
+
+// A key longer than the room a Head used to reserve, beginning inside the
+// excerpt, is present whole and redacted, and one that begins past the
+// excerpt is not quoted by its head.
+func TestNotAStream_ALongKeyAtTheBoundaryIsNeverQuotedInPart(t *testing.T) {
+	key := strings.Repeat("k", 1500)
+	for _, lead := range []int{0, excerptBytes - 10, excerptBytes - 1, excerptBytes, excerptBytes + 1} {
+		got := notAStream(t, strings.Repeat("x", lead)+key, key)
+		if strings.Contains(got, "kkkk") {
+			t.Errorf("lead %d: part of the key was quoted: %q", lead, got)
+		}
+	}
+	// With no whitespace to collapse the excerpt is the first bytes, and a
+	// key held only in part (the buffer ends inside it) is dropped, not quoted.
+	h := &Head{}
+	_, _ = h.Write([]byte(strings.Repeat("x", 10) + key))
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	if got := NotAStream(resp, h, "Test API", key).Message; strings.Contains(got, "kkkk") {
+		t.Errorf("a key cut by the buffer was quoted: %q", got)
 	}
 }
