@@ -353,6 +353,13 @@ func classOf(err error, status int, code, message string, wait time.Duration) Cl
 	if errors.Is(err, context.Canceled) {
 		return ClassCancelled
 	}
+	// A reader that knows what it read says so, and is not second-guessed by
+	// the words it quoted: a gateway's page that was not a stream is malformed
+	// whatever the page says about trying again later.
+	var coded *APIError
+	if errors.As(err, &coded) && coded.Class != "" {
+		return coded.Class
+	}
 	if class, ok := classFromCode(code); ok {
 		return class
 	}
@@ -622,6 +629,11 @@ type APIError struct {
 	// or its error details, zero where it named none. It is preferred to the wait read out of the
 	// message's prose.
 	RetryAfter time.Duration
+	// Class is set by a reader that already knows what the failure is, where
+	// the status and the message would mislead: the message of a reply that
+	// was not a stream quotes a page whose words are not the endpoint's
+	// verdict. Empty leaves the class to the status, code and message.
+	Class Class
 }
 
 // Error is the endpoint's own message; the classified Failure says the rest.
