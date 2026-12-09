@@ -245,7 +245,7 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		return nil, o.classify(watch.Err(err))
 	}
 
-	return chatwire.Stream(resp, o.classify, watch, o.apiKey), nil
+	return chatwire.Stream(ctx, resp, o.classify, watch, o.apiKey), nil
 }
 
 func init() {

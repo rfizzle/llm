@@ -31,6 +31,9 @@ type Deadline struct {
 	// after is the deadline as it was configured: zero for unset, and any
 	// negative for a machine that would rather wait than lose a turn.
 	after time.Duration
+	// grace is the wait a send gives a consumer once the context has ended;
+	// zero is the built-in one (send.go).
+	grace time.Duration
 }
 
 // Of reads the setting as the file spells it — whole seconds,
@@ -76,10 +79,10 @@ func (d Deadline) Idle() time.Duration {
 func (d Deadline) Guard(ctx context.Context) (context.Context, *Watch) {
 	idle := d.Idle()
 	if idle <= 0 {
-		return ctx, &Watch{}
+		return ctx, &Watch{grace: d.grace}
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	w := &Watch{idle: idle, cancel: cancel, last: time.Now()}
+	w := &Watch{idle: idle, grace: d.grace, cancel: cancel, last: time.Now()}
 	// The timer is armed under the lock it will be read behind: AfterFunc
 	// starts the countdown before it returns the handle, so the assignment
 	// races the expiry it is arming without this.
@@ -96,6 +99,7 @@ func (d Deadline) Guard(ctx context.Context) (context.Context, *Watch) {
 // and never again.
 type Watch struct {
 	idle   time.Duration
+	grace  time.Duration
 	cancel context.CancelFunc
 
 	mu    sync.Mutex

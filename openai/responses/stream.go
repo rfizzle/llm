@@ -19,6 +19,7 @@ package responses
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -127,12 +128,13 @@ type toolNamer func(namespace, name string) string
 // streamResponses converts the SSE body of a response into the caller's stream
 // events, and closes it. key is the one the request was sent under, which a
 // failure quoting the reply leaves out.
-func streamResponses(resp *http.Response, classify func(error) error, watch *idle.Watch, rename toolNamer, key string) <-chan llm.StreamEvent {
+func streamResponses(ctx context.Context, resp *http.Response, classify func(error) error, watch *idle.Watch, rename toolNamer, key string) <-chan llm.StreamEvent {
 	ch := make(chan llm.StreamEvent)
 	go func() {
 		defer close(ch)
 		defer resp.Body.Close()
 		defer watch.Stop()
+		send := idle.NewSender(ctx, ch, watch.Grace()).Send
 
 		// Every line pushes the idle deadline forward, the blank separators
 		// and the comments this reader has no use for included: what it
@@ -167,7 +169,9 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 				break
 			}
 			if frame.Comment {
-				ch <- llm.StreamEvent{Keepalive: true}
+				if !send(llm.StreamEvent{Keepalive: true}) {
+					return
+				}
 				continue
 			}
 			payload := bytes.TrimSpace(frame.Data)
@@ -184,7 +188,7 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 				if payload[0] != '{' {
 					continue
 				}
-				ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(fmt.Errorf("reading a stream event: %w", err)), Done: true}
+				send(llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(fmt.Errorf("reading a stream event: %w", err)), Done: true})
 				return
 			}
 			// Every payload names its own type; the event line names it for
@@ -199,7 +203,9 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 			switch ev.Type {
 			case eventTextDelta, eventRefusalDelta:
 				if ev.Delta != "" {
-					ch <- llm.StreamEvent{Token: ev.Delta}
+					if !send(llm.StreamEvent{Token: ev.Delta}) {
+						return
+					}
 				}
 
 			case eventItemAdded:
@@ -209,7 +215,9 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 
 			case eventArgsDelta:
 				if id := itemCalls[ev.ItemID]; id != "" && ev.Delta != "" {
-					ch <- llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: id, Arguments: ev.Delta}}
+					if !send(llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: id, Arguments: ev.Delta}}) {
+						return
+					}
 				}
 
 			case eventItemDone, eventArgsDone:
@@ -246,14 +254,14 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 					// model produced, half an argument string included.
 					calls = llm.CompletedToolCalls(calls)
 				}
-				ch <- llm.StreamEvent{ToolCalls: calls, Reasoning: blocks, Usage: usage, Stop: llm.StopForCalls(stop, calls), Done: true}
+				send(llm.StreamEvent{ToolCalls: calls, Reasoning: blocks, Usage: usage, Stop: llm.StopForCalls(stop, calls), Done: true})
 				return
 
 			case eventFailed, eventError:
 				// The items that finished travel with the failure, so a
 				// dropped stream can be continued — the thinking behind them
 				// included, since continuing is what sends them again.
-				ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(responseFailure(ev)), Done: true}
+				send(llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(responseFailure(ev)), Done: true})
 				return
 			}
 		}
@@ -261,7 +269,7 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 		// The deadline is asked even where the reader stopped without an
 		// error: a cancelled body can read as a clean end of stream.
 		if err := watch.Err(frames.Err()); err != nil {
-			ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(err), Done: true}
+			send(llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(err), Done: true})
 			return
 		}
 		// A reply that carried no event was not the stream it was asked for,
@@ -271,7 +279,7 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 		if events == 0 {
 			notStream := sse.NotAStream(resp, began, "Responses API", key)
 			notStream.RequestID = resp.Header.Get("x-request-id")
-			ch <- llm.StreamEvent{Err: classify(notStream), Done: true}
+			send(llm.StreamEvent{Err: classify(notStream), Done: true})
 			return
 		}
 		// The stream ended without a terminal event: finish with whatever it
@@ -279,7 +287,7 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 		// status to read a reason off, so the calls are all there is to name
 		// the ending by.
 		trailing := orderedCalls(seen, order)
-		ch <- llm.StreamEvent{ToolCalls: trailing, Reasoning: reasoning, Usage: usage, Stop: llm.StopForCalls(llm.StopEnd, trailing), Done: true}
+		send(llm.StreamEvent{ToolCalls: trailing, Reasoning: reasoning, Usage: usage, Stop: llm.StopForCalls(llm.StopEnd, trailing), Done: true})
 	}()
 	return ch
 }

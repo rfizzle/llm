@@ -124,15 +124,16 @@ func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 // included, arrives that way and not as an error from StreamCompletion.
 func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, req *generateRequest, ch chan<- llm.StreamEvent) {
 	acc := &accumulator{}
+	send := idle.NewSender(ctx, ch, watch.Grace()).Send
 	fail := func(err error) {
 		// The function calls already delivered travel with the failure, so a
 		// dropped stream can be continued.
-		ch <- llm.StreamEvent{
+		send(llm.StreamEvent{
 			ToolCalls: llm.CompletedToolCalls(acc.calls),
 			Reasoning: acc.reasoning,
 			Err:       g.classify(watch.Err(err)),
 			Done:      true,
-		}
+		})
 	}
 
 	resp, err := g.send(ctx, model, req)
@@ -160,7 +161,9 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 		// reaches the caller as an event that carries nothing
 		// (StreamEvent.Keepalive).
 		if frame.Comment {
-			ch <- llm.StreamEvent{Keepalive: true}
+			if !send(llm.StreamEvent{Keepalive: true}) {
+				return
+			}
 			continue
 		}
 		if len(frame.Data) == 0 {
@@ -176,7 +179,9 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 			return
 		}
 		for _, ev := range acc.apply(&c) {
-			ch <- ev
+			if !send(ev) {
+				return
+			}
 		}
 	}
 
@@ -205,7 +210,7 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 		// because "what survives a cut reply" must not have four answers.
 		calls = llm.CompletedToolCalls(calls)
 	}
-	ch <- llm.StreamEvent{ToolCalls: calls, Reasoning: acc.reasoning, Usage: acc.usage, Stop: llm.StopForCalls(acc.stop, calls), Done: true}
+	send(llm.StreamEvent{ToolCalls: calls, Reasoning: acc.reasoning, Usage: acc.usage, Stop: llm.StopForCalls(acc.stop, calls), Done: true})
 }
 
 // send posts the request and returns the response, whatever its status.

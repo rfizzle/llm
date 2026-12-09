@@ -2,6 +2,7 @@ package chatwire
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,7 +161,7 @@ type chunkUsage struct {
 
 // round is one stream's state as its chunks arrive.
 type round struct {
-	ch        chan<- llm.StreamEvent
+	send      func(llm.StreamEvent) bool
 	classify  func(error) error
 	requestID string
 	toolCalls *toolCallSet
@@ -181,13 +182,14 @@ type round struct {
 // body. The stream runs under the watch, which every line read pushes forward.
 // key is the one the request was sent under, which a failure quoting the reply
 // leaves out.
-func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, key string) <-chan llm.StreamEvent {
+func Stream(ctx context.Context, resp *http.Response, classify func(error) error, watch *idle.Watch, key string) <-chan llm.StreamEvent {
 	ch := make(chan llm.StreamEvent)
 	go func() {
 		defer close(ch)
 		defer resp.Body.Close()
 		defer watch.Stop()
-		r := &round{ch: ch, classify: classify, requestID: resp.Header.Get("x-request-id"), toolCalls: newToolCallSet()}
+		send := idle.NewSender(ctx, ch, watch.Grace()).Send
+		r := &round{send: send, classify: classify, requestID: resp.Header.Get("x-request-id"), toolCalls: newToolCallSet()}
 
 		// Every line pushes the idle deadline forward, the blank separators
 		// and the comments this loop goes on to ignore included: what it
@@ -203,7 +205,9 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, 
 			// reaches the caller as an event that carries nothing
 			// (StreamEvent.Keepalive).
 			if frame.Comment {
-				ch <- llm.StreamEvent{Keepalive: true}
+				if !send(llm.StreamEvent{Keepalive: true}) {
+					return
+				}
 				continue
 			}
 			payload := bytes.TrimSpace(frame.Data)
@@ -239,7 +243,7 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, 
 			r.fail(notStream)
 			return
 		}
-		ch <- r.terminal()
+		send(r.terminal())
 	}()
 	return ch
 }
@@ -261,7 +265,7 @@ func (r *round) apply(c *chunk) (over bool) {
 		// alone threw them away, so every round that called a tool went
 		// unbilled and uncalibrated.
 		if r.stopped {
-			r.ch <- r.terminal()
+			r.send(r.terminal())
 			return true
 		}
 	}
@@ -270,14 +274,16 @@ func (r *round) apply(c *chunk) (over bool) {
 		// A frame with no choices and no usage is a ping: the gateway is
 		// writing and has nothing to say.
 		if c.Usage == nil {
-			r.ch <- llm.StreamEvent{Keepalive: true}
+			return !r.send(llm.StreamEvent{Keepalive: true})
 		}
 		return false
 	}
 
 	choice := c.Choices[0]
 	if choice.Delta.Content != "" {
-		r.ch <- llm.StreamEvent{Token: choice.Delta.Content}
+		if !r.send(llm.StreamEvent{Token: choice.Delta.Content}) {
+			return true
+		}
 	}
 	for _, tc := range choice.Delta.ToolCalls {
 		acc, err := r.toolCalls.accumulate(tc)
@@ -292,7 +298,9 @@ func (r *round) apply(c *chunk) (over bool) {
 		// into the call and is simply not reported: a fragment addressed to
 		// nothing would count toward a call nobody made.
 		if acc.id != "" && tc.Function.Arguments != "" {
-			r.ch <- llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: acc.id, Arguments: tc.Function.Arguments}}
+			if !r.send(llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: acc.id, Arguments: tc.Function.Arguments}}) {
+				return true
+			}
 		}
 	}
 
@@ -311,7 +319,7 @@ func (r *round) apply(c *chunk) (over bool) {
 // finished writing travel with it, so the session can offer to continue from
 // them rather than only from the top.
 func (r *round) fail(err error) {
-	r.ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(r.toolCalls.calls()), Err: r.classify(err), Done: true}
+	r.send(llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(r.toolCalls.calls()), Err: r.classify(err), Done: true})
 }
 
 // chatUsage is a chunk's usage in Usage's terms. Without the write a

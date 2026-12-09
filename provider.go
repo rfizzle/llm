@@ -381,6 +381,16 @@ const (
 )
 
 type Provider interface {
+	// StreamCompletion starts one request and returns the channel its events
+	// arrive on. The stream ends in exactly one event with Done set, and a
+	// failure arrives that way and not as an error here, so a consumer that
+	// reads until the channel closes sees exactly one.
+	//
+	// A consumer that stops reading early should cancel ctx: the stream is
+	// then released within a short grace period, in which a consumer that
+	// is still reading is still handed the terminal event. With the idle
+	// deadline off and no cancellation, a stream nobody reads is held until
+	// the provider ends it.
 	StreamCompletion(ctx context.Context, messages []Message, opts CompletionOpts) (<-chan StreamEvent, error)
 	Name() string
 }

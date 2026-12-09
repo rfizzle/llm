@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -38,7 +39,7 @@ func TestStreamResponses_BrokenStreamKeepsTheFinishedCalls(t *testing.T) {
 	classify := failure.NewClassifier("openai", "OPENAI_API_KEY", "sk-xxxx1234")
 
 	var last llm.StreamEvent
-	for ev := range streamResponses(&http.Response{StatusCode: 200, Header: http.Header{}, Body: body}, classify, &idle.Watch{}, nil, "") {
+	for ev := range streamResponses(context.Background(), &http.Response{StatusCode: 200, Header: http.Header{}, Body: body}, classify, &idle.Watch{}, nil, "") {
 		last = ev
 	}
 	if last.Err == nil {

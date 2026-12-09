@@ -23,10 +23,10 @@ func readStream(t *testing.T, body string) []llm.StreamEvent {
 
 func readStreamFrom(t *testing.T, body io.ReadCloser) []llm.StreamEvent {
 	t.Helper()
-	_, watch := idle.Deadline{}.Guard(context.Background())
+	ctx, watch := idle.Deadline{}.Guard(context.Background())
 	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
 	var out []llm.StreamEvent
-	for ev := range Stream(resp, failure.NewClassifier("test", "KEY", "k"), watch, "k") {
+	for ev := range Stream(ctx, resp, failure.NewClassifier("test", "KEY", "k"), watch, "k") {
 		out = append(out, ev)
 	}
 	return out
@@ -207,10 +207,10 @@ func TestStream_CommentsKeepTheIdleDeadlineAlive(t *testing.T) {
 		_, _ = io.WriteString(pw, data(hi, "[DONE]"))
 		_ = pw.Close()
 	}()
-	_, watch := idle.After(llmtest.Idle).Guard(context.Background())
+	ctx, watch := idle.After(llmtest.Idle).Guard(context.Background())
 	resp := &http.Response{StatusCode: 200, Body: pr}
 	var events []llm.StreamEvent
-	for ev := range Stream(resp, failure.NewClassifier("test", "KEY", "k"), watch, "k") {
+	for ev := range Stream(ctx, resp, failure.NewClassifier("test", "KEY", "k"), watch, "k") {
 		events = append(events, ev)
 	}
 	if last := events[len(events)-1]; last.Err != nil || text(events) != "hi" {
@@ -244,4 +244,23 @@ func TestStream_ABodyThatEndedWithNoFinishReasonDropsACallThatDoesNotParse(t *te
 	if last := events[len(events)-1]; last.Err != nil || len(last.ToolCalls) != 0 {
 		t.Errorf("last %+v", last)
 	}
+}
+
+// A consumer that stops reading does not hold the stream's body open.
+func TestStream_ReleasesAnAbandonedStream(t *testing.T) {
+	first := data(`{"choices":[{"index":0,"delta":{"content":"hi"}}]}`)
+	llmtest.PinAbandonedStream(t, func(ctx context.Context, baseURL string, d idle.Deadline) (<-chan llm.StreamEvent, error) {
+		ctx, watch := d.Guard(ctx)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL, nil)
+		if err != nil {
+			watch.Stop()
+			return nil, err
+		}
+		resp, err := llmtest.HTTP.Client().Do(req)
+		if err != nil {
+			watch.Stop()
+			return nil, err
+		}
+		return Stream(ctx, resp, failure.NewClassifier("test", "KEY", "k"), watch, "k"), nil
+	}, first, ": still here\n")
 }

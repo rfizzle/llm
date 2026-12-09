@@ -82,3 +82,13 @@ func TestIdle_AProviderBuiltFromAClientStillHasTheDeadline(t *testing.T) {
 		t.Errorf("after being turned off, deadline = %s, want none", got)
 	}
 }
+
+// A consumer that stops reading does not hold the stream's body open.
+func TestStream_OpenAIResponsesReleasesAnAbandonedStream(t *testing.T) {
+	first := `data: {"type":"response.output_text.delta","delta":"hi"}` + "\n\n"
+	llmtest.PinAbandonedStream(t, func(ctx context.Context, baseURL string, d idle.Deadline) (<-chan llm.StreamEvent, error) {
+		p := newTestResponses(baseURL, "gpt-5")
+		p.Deadline = d
+		return p.StreamCompletion(ctx, []llm.Message{{Role: llm.RoleUser, Content: "hello"}}, llm.CompletionOpts{})
+	}, first, ": still here\n")
+}

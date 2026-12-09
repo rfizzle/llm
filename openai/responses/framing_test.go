@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -14,7 +15,7 @@ import (
 func readFrames(body string) []llm.StreamEvent {
 	classify := failure.NewClassifier("openai", "OPENAI_API_KEY", "sk-xxxx1234")
 	var out []llm.StreamEvent
-	for ev := range streamResponses(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, classify, &idle.Watch{}, nil, "sk-xxxx1234") {
+	for ev := range streamResponses(context.Background(), &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, classify, &idle.Watch{}, nil, "sk-xxxx1234") {
 		out = append(out, ev)
 	}
 	return out

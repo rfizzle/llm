@@ -91,3 +91,12 @@ func TestIdle_GeminiStreamThatGoesQuietFails(t *testing.T) {
 	ch, err := g.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hello"}}, llm.CompletionOpts{})
 	llmtest.WentQuiet(t, ch, err)
 }
+
+// A consumer that stops reading does not hold the stream's body open.
+func TestStream_GeminiReleasesAnAbandonedStream(t *testing.T) {
+	first := `data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}` + "\n\n"
+	llmtest.PinAbandonedStream(t, func(ctx context.Context, baseURL string, d idle.Deadline) (<-chan llm.StreamEvent, error) {
+		g := newTestProvider(t, baseURL, func(p *Provider) { p.Deadline = d })
+		return g.StreamCompletion(ctx, []llm.Message{{Role: llm.RoleUser, Content: "hello"}}, llm.CompletionOpts{})
+	}, first, ": still here\n")
+}
