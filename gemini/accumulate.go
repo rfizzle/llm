@@ -1,0 +1,102 @@
+package gemini
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+
+	"github.com/rfizzle/llm"
+	"github.com/rfizzle/llm/cache"
+)
+
+// accumulator folds the chunks of one reply into what the turn's last event
+// carries, and says what each chunk adds to the stream as it goes.
+type accumulator struct {
+	calls     []llm.ToolCall
+	reasoning []llm.ReasoningBlock
+	usage     *llm.Usage
+	stop      llm.StopReason
+}
+
+// apply takes one chunk and returns the events it adds, in the order its parts
+// came.
+func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
+	if c.UsageMetadata != nil {
+		a.usage = geminiUsage(c.UsageMetadata)
+	}
+	if len(c.Candidates) == 0 {
+		return nil
+	}
+	cand := c.Candidates[0]
+	// The reason rides the candidate and is empty until the last chunk of it,
+	// so the latest non-empty one is the answer.
+	if cand.FinishReason != "" {
+		a.stop = geminiStop(cand.FinishReason)
+	}
+	if cand.Content == nil {
+		return nil
+	}
+	var events []llm.StreamEvent
+	for _, part := range cand.Content.Parts {
+		switch {
+		case part.FunctionCall != nil:
+			call := llm.ToolCall{
+				// The Gemini API leaves functionCall.id empty, and a call
+				// with no id is one a dropped stream discards (llm's
+				// partial.go) and no tool result can be paired with. The id
+				// is ours to invent, so we invent one.
+				ID:        cmp.Or(part.FunctionCall.ID, nextGeminiCallID()),
+				Name:      part.FunctionCall.Name,
+				Arguments: string(objectOrEmpty(part.FunctionCall.Args)),
+				Signature: encodeSignature(part.ThoughtSignature),
+			}
+			a.calls = append(a.calls, call)
+			// This dialect never sends a call in pieces: the whole
+			// functionCall part arrives at once, so the fragment is the
+			// arguments entire. It is reported anyway, and in the order the
+			// parts came in, so a surface reading fragments sees the same
+			// progress here as anywhere else — arriving in one step rather
+			// than in a hundred.
+			events = append(events, llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: call.ID, Arguments: call.Arguments}})
+		case part.Thought:
+			// Thinking is not the answer: it goes back on the next request as
+			// a thought part, and it travels on its own channel rather than as
+			// a token, which would have printed the model's thinking as its
+			// reply.
+			a.reasoning = appendThought(a.reasoning, part.Text, part.ThoughtSignature)
+			if part.Text != "" {
+				events = append(events, llm.StreamEvent{Thinking: part.Text})
+			}
+		case part.Text != "":
+			events = append(events, llm.StreamEvent{Token: part.Text})
+		}
+	}
+	return events
+}
+
+// geminiUsage is a chunk's usage in Usage's terms. The cached count is left
+// out of the response when it is zero, so only a positive one says the field
+// was there.
+func geminiUsage(u *usageMetadata) *llm.Usage {
+	usage := &llm.Usage{
+		PromptTokens:     u.PromptTokenCount,
+		CompletionTokens: u.CandidatesTokenCount,
+		CachedTokens:     u.CachedContentTokenCount,
+	}
+	if usage.CachedTokens > 0 {
+		usage.Reports = cache.FieldCachedContent
+	}
+	return usage
+}
+
+// objectOrEmpty is raw when it is a JSON object, and an empty object when it
+// is anything else: a call with no arguments, a null, text that is not JSON.
+// Arguments are carried as the model wrote them, and a reader further on is
+// owed an object.
+func objectOrEmpty(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return json.RawMessage(`{}`)
+	}
+	return trimmed
+}

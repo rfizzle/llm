@@ -11,7 +11,6 @@ import (
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/attachment"
 	"github.com/rfizzle/llm/effort"
-	"google.golang.org/genai"
 )
 
 func TestGemini_Name(t *testing.T) {
@@ -28,9 +27,9 @@ func TestGemini_Name(t *testing.T) {
 func TestGeminiContextCache_ReusesAStableHead(t *testing.T) {
 	var creates int
 	now := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
-	cache := newGeminiContextCache(time.Hour, func(_ context.Context, _ string, _ *genai.CreateCachedContentConfig) (*genai.CachedContent, error) {
+	cache := newGeminiContextCache(time.Hour, func(_ context.Context, _ string, _ *cacheHead) (*cachedContent, error) {
 		creates++
-		return &genai.CachedContent{Name: "cachedContents/one", ExpireTime: now.Add(time.Hour)}, nil
+		return &cachedContent{Name: "cachedContents/one", ExpireTime: now.Add(time.Hour)}, nil
 	})
 	cache.now = func() time.Time { return now }
 
@@ -42,7 +41,7 @@ func TestGeminiContextCache_ReusesAStableHead(t *testing.T) {
 	if creates != 1 {
 		t.Fatalf("cache creates = %d, want 1", creates)
 	}
-	for _, config := range []*genai.GenerateContentConfig{first, second} {
+	for _, config := range []*generateRequest{first, second} {
 		if config.CachedContent != "cachedContents/one" {
 			t.Errorf("cached content = %q", config.CachedContent)
 		}
@@ -53,7 +52,7 @@ func TestGeminiContextCache_ReusesAStableHead(t *testing.T) {
 }
 
 func TestGeminiContextCache_FallsBackWhenCreationFails(t *testing.T) {
-	cache := newGeminiContextCache(time.Hour, func(context.Context, string, *genai.CreateCachedContentConfig) (*genai.CachedContent, error) {
+	cache := newGeminiContextCache(time.Hour, func(context.Context, string, *cacheHead) (*cachedContent, error) {
 		return nil, errors.New("unavailable")
 	})
 	config := geminiCacheConfig()
@@ -64,17 +63,17 @@ func TestGeminiContextCache_FallsBackWhenCreationFails(t *testing.T) {
 }
 
 func TestGeminiCacheHead_SkipsShortStaticContext(t *testing.T) {
-	config := &genai.GenerateContentConfig{SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: "brief"}}}}
+	config := &generateRequest{SystemInstruction: &content{Parts: []part{{Text: "brief"}}}}
 	if _, _, ok := geminiCacheHead("gemini-2.5-flash", config); ok {
 		t.Fatal("short static context must not create a paid cache")
 	}
 }
 
-func geminiCacheConfig() *genai.GenerateContentConfig {
-	return &genai.GenerateContentConfig{
-		SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: string(make([]byte, minGeminiCachedTokens*4))}}},
-		Tools:             []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "read_file"}}}},
-		ToolConfig:        &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: genai.FunctionCallingConfigModeAuto}},
+func geminiCacheConfig() *generateRequest {
+	return &generateRequest{
+		SystemInstruction: &content{Parts: []part{{Text: string(make([]byte, minGeminiCachedTokens*4))}}},
+		Tools:             []tool{{FunctionDeclarations: []functionDeclaration{{Name: "read_file"}}}},
+		ToolConfig:        &toolConfig{FunctionCallingConfig: &functionCallingConfig{Mode: "AUTO"}},
 	}
 }
 
@@ -100,7 +99,7 @@ func TestGemini_CustomModel(t *testing.T) {
 
 func TestGeminiThinkingConfig_UsesTheModelNativeControl(t *testing.T) {
 	three := geminiThinkingConfig(effort.Medium, "gemini-3.7-flash")
-	if three == nil || three.ThinkingLevel != genai.ThinkingLevelMedium || three.ThinkingBudget != nil {
+	if three == nil || three.ThinkingLevel != "MEDIUM" || three.ThinkingBudget != nil {
 		t.Fatalf("Gemini 3 must receive a named level, got %+v", three)
 	}
 	two := geminiThinkingConfig(effort.Medium, "gemini-2.5-flash")
@@ -218,8 +217,12 @@ func TestToGeminiContents_AssistantToolCalls(t *testing.T) {
 	if fc.Name != "read_file" {
 		t.Errorf("expected function name 'read_file', got %q", fc.Name)
 	}
-	if fc.Args["path"] != "/tmp/test.go" {
-		t.Errorf("expected path arg '/tmp/test.go', got %v", fc.Args["path"])
+	var args map[string]any
+	if err := json.Unmarshal(fc.Args, &args); err != nil {
+		t.Fatalf("the arguments are not an object: %v", err)
+	}
+	if args["path"] != "/tmp/test.go" {
+		t.Errorf("expected path arg '/tmp/test.go', got %v", args["path"])
 	}
 
 	// Tool result
@@ -274,7 +277,7 @@ func TestToGeminiTools(t *testing.T) {
 
 	result := toGeminiTools(tools)
 	if len(result) != 1 {
-		t.Fatalf("expected 1 genai.Tool (with multiple declarations), got %d", len(result))
+		t.Fatalf("expected 1 tool (with multiple declarations), got %d", len(result))
 	}
 	decls := result[0].FunctionDeclarations
 	if len(decls) != 2 {
@@ -286,8 +289,8 @@ func TestToGeminiTools(t *testing.T) {
 	if decls[0].Description != "Read a file" {
 		t.Errorf("expected description 'Read a file', got %q", decls[0].Description)
 	}
-	if decls[0].ParametersJsonSchema == nil {
-		t.Error("expected non-nil ParametersJsonSchema")
+	if decls[0].ParametersJSONSchema == nil {
+		t.Error("expected non-nil ParametersJSONSchema")
 	}
 	if decls[1].Name != "list_directory" {
 		t.Errorf("expected name 'list_directory', got %q", decls[1].Name)
@@ -300,8 +303,8 @@ func TestToGeminiTools_NilParameters(t *testing.T) {
 	}
 	result := toGeminiTools(tools)
 	decls := result[0].FunctionDeclarations
-	if decls[0].ParametersJsonSchema != nil {
-		t.Errorf("expected nil ParametersJsonSchema for empty params, got %v", decls[0].ParametersJsonSchema)
+	if decls[0].ParametersJSONSchema != nil {
+		t.Errorf("expected nil ParametersJSONSchema for empty params, got %s", decls[0].ParametersJSONSchema)
 	}
 }
 
@@ -310,11 +313,11 @@ func TestToGeminiToolConfig(t *testing.T) {
 		choice string
 		want   string
 	}{
-		{"auto", string(genai.FunctionCallingConfigModeAuto)},
-		{"any", string(genai.FunctionCallingConfigModeAny)},
-		{"required", string(genai.FunctionCallingConfigModeAny)},
-		{"none", string(genai.FunctionCallingConfigModeNone)},
-		{"unknown", string(genai.FunctionCallingConfigModeAuto)},
+		{"auto", "AUTO"},
+		{"any", "ANY"},
+		{"required", "ANY"},
+		{"none", "NONE"},
+		{"unknown", "AUTO"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.choice, func(t *testing.T) {
@@ -330,22 +333,24 @@ func TestToGeminiToolConfig(t *testing.T) {
 	}
 }
 
-func TestJsonSchemaToAny(t *testing.T) {
+func TestValidSchema(t *testing.T) {
 	raw := json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)
-	result := jsonSchemaToAny(raw)
-	m, ok := result.(map[string]any)
-	if !ok {
-		t.Fatalf("expected map[string]any, got %T", result)
-	}
-	if m["type"] != "object" {
-		t.Errorf("expected type 'object', got %v", m["type"])
+	if got := validSchema(raw); string(got) != string(raw) {
+		t.Errorf("a schema goes as it was written, got %s", got)
 	}
 }
 
-func TestJsonSchemaToAny_Empty(t *testing.T) {
-	result := jsonSchemaToAny(nil)
-	if result != nil {
-		t.Errorf("expected nil for empty input, got %v", result)
+func TestValidSchema_NothingToSend(t *testing.T) {
+	for name, raw := range map[string]json.RawMessage{
+		"empty":    nil,
+		"spaces":   json.RawMessage("  "),
+		"null":     json.RawMessage("null"),
+		"not json": json.RawMessage("nope"),
+		"cut off":  json.RawMessage(`{"type":`),
+	} {
+		if got := validSchema(raw); got != nil {
+			t.Errorf("%s: expected nothing to send, got %s", name, got)
+		}
 	}
 }
 
@@ -591,17 +596,14 @@ func TestApplyGeminiRequestShape(t *testing.T) {
 		},
 	}
 
-	config := &genai.GenerateContentConfig{}
+	config := &generateRequest{}
 	applyGeminiRequestShape(config, opts, "gemini-3-pro")
-	if config.ResponseMIMEType != "application/json" {
-		t.Errorf("mime type = %q", config.ResponseMIMEType)
+	if config.GenerationConfig.ResponseMIMEType != "application/json" {
+		t.Errorf("mime type = %q", config.GenerationConfig.ResponseMIMEType)
 	}
-	if config.ResponseSchema != nil {
-		t.Error("the OpenAPI-subset field must stay empty; the API refuses both at once")
-	}
-	schema, ok := config.ResponseJsonSchema.(map[string]any)
-	if !ok {
-		t.Fatalf("schema = %#v", config.ResponseJsonSchema)
+	var schema map[string]any
+	if err := json.Unmarshal(config.GenerationConfig.ResponseJSONSchema, &schema); err != nil {
+		t.Fatalf("schema = %s: %v", config.GenerationConfig.ResponseJSONSchema, err)
 	}
 	if schema["additionalProperties"] != false {
 		t.Errorf("the schema must travel whole, got %v", schema)
@@ -611,43 +613,43 @@ func TestApplyGeminiRequestShape(t *testing.T) {
 	}
 
 	// A generation that takes no schema is sent the tools it always was.
-	config = &genai.GenerateContentConfig{}
+	config = &generateRequest{}
 	applyGeminiRequestShape(config, opts, "gemini-2.0-flash")
-	if config.ResponseMIMEType != "" || config.ResponseJsonSchema != nil {
-		t.Errorf("no schema should go out, got %q / %#v", config.ResponseMIMEType, config.ResponseJsonSchema)
+	if config.GenerationConfig.ResponseMIMEType != "" || config.GenerationConfig.ResponseJSONSchema != nil {
+		t.Errorf("no schema should go out, got %q / %s", config.GenerationConfig.ResponseMIMEType, config.GenerationConfig.ResponseJSONSchema)
 	}
 	if len(config.Tools) != 1 || config.ToolConfig == nil {
 		t.Fatalf("the tool path must be untouched, got %+v / %+v", config.Tools, config.ToolConfig)
 	}
-	if config.ToolConfig.FunctionCallingConfig.Mode != genai.FunctionCallingConfigModeAuto {
+	if config.ToolConfig.FunctionCallingConfig.Mode != "AUTO" {
 		t.Errorf("mode = %v", config.ToolConfig.FunctionCallingConfig.Mode)
 	}
 }
 
 func TestGeminiStop_MapsEveryReasonTheDialectNames(t *testing.T) {
 	cases := []struct {
-		reason genai.FinishReason
+		reason string
 		want   llm.StopReason
 	}{
-		{genai.FinishReasonStop, llm.StopEnd},
-		{genai.FinishReasonUnspecified, llm.StopEnd},
-		{genai.FinishReasonMaxTokens, llm.StopLength},
+		{"STOP", llm.StopEnd},
+		{"FINISH_REASON_UNSPECIFIED", llm.StopEnd},
+		{"MAX_TOKENS", llm.StopLength},
 		// Every way this dialect says the model declined, including the
 		// per-modality copies it grew for images.
-		{genai.FinishReasonSafety, llm.StopRefusal},
-		{genai.FinishReasonRecitation, llm.StopRefusal},
-		{genai.FinishReasonBlocklist, llm.StopRefusal},
-		{genai.FinishReasonProhibitedContent, llm.StopRefusal},
-		{genai.FinishReasonSPII, llm.StopRefusal},
-		{genai.FinishReasonImageSafety, llm.StopRefusal},
-		{genai.FinishReasonImageProhibitedContent, llm.StopRefusal},
-		{genai.FinishReasonImageRecitation, llm.StopRefusal},
+		{"SAFETY", llm.StopRefusal},
+		{"RECITATION", llm.StopRefusal},
+		{"BLOCKLIST", llm.StopRefusal},
+		{"PROHIBITED_CONTENT", llm.StopRefusal},
+		{"SPII", llm.StopRefusal},
+		{"IMAGE_SAFETY", llm.StopRefusal},
+		{"IMAGE_PROHIBITED_CONTENT", llm.StopRefusal},
+		{"IMAGE_RECITATION", llm.StopRefusal},
 		// Endings nothing above acts on differently, and a candidate that
 		// has not finished and so names none.
-		{genai.FinishReasonMalformedFunctionCall, llm.StopOther},
-		{genai.FinishReasonLanguage, llm.StopOther},
-		{genai.FinishReasonOther, llm.StopOther},
-		{genai.FinishReason("SOMETHING_NEW"), llm.StopOther},
+		{"MALFORMED_FUNCTION_CALL", llm.StopOther},
+		{"LANGUAGE", llm.StopOther},
+		{"OTHER", llm.StopOther},
+		{"SOMETHING_NEW", llm.StopOther},
 		{"", llm.StopEnd},
 	}
 	for _, tc := range cases {

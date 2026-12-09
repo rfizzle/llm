@@ -1,17 +1,65 @@
 package gemini
 
 import (
-	"errors"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
-	"google.golang.org/genai"
+	"github.com/rfizzle/llm/failure"
 )
 
-// geminiErrorShape reads the Gemini SDK's error, which is a value, not a
-// pointer.
-func errorShape(err error) (int, string, bool) {
-	var genErr genai.APIError
-	if errors.As(err, &genErr) {
-		return genErr.Code, genErr.Message, true
+// maxErrorBody bounds how much of a refusal's body is read: enough for any
+// envelope the API writes, and no more than a gateway's error page.
+const maxErrorBody = 64 << 10
+
+// httpError turns a response that is not a 200 into the refusal it carries,
+// ready for the classifier. The message is the one in the API's error
+// envelope, then the error's status — `RESOURCE_EXHAUSTED` is a worse
+// sentence than the message but a better one than nothing — then whatever the
+// body said, then the status line.
+func httpError(resp *http.Response) *failure.APIError {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	var envelope struct {
+		Error errorBody `json:"error"`
 	}
-	return 0, "", false
+	_ = json.Unmarshal(raw, &envelope)
+
+	message := envelope.Error.Message
+	if message == "" {
+		message = envelope.Error.Status
+	}
+	if message == "" {
+		message = strings.TrimSpace(string(raw))
+	}
+	if message == "" {
+		message = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	return &failure.APIError{
+		Status:     resp.StatusCode,
+		Message:    message,
+		Code:       envelope.Error.Status,
+		RetryAfter: retryAfter(resp.Header, time.Now()),
+	}
+}
+
+// retryAfter is the wait a response asked for in retry-after, in whole seconds
+// or as an HTTP date. Zero means it named none, or named one that cannot be
+// used.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	value := strings.TrimSpace(h.Get("retry-after"))
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if secs < 0 || secs > math.MaxInt64/int64(time.Second) {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
 }
