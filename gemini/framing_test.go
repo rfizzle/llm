@@ -324,3 +324,29 @@ func TestFraming_PromptFeedbackThatBlocksNothing(t *testing.T) {
 		t.Errorf("an answer outranks the feedback: stop %q, text %q", last.Stop, textOf(events))
 	}
 }
+
+// The model's thinking is billed as output and counted apart from what it
+// wrote, so the completion is both. The fixture's counts add up the way the
+// API's own total does.
+func TestFraming_ThinkingTokensAreOutput(t *testing.T) {
+	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5,"thoughtsTokenCount":30,"totalTokenCount":55}}`+"\n\n")
+	u := events[len(events)-1].Usage
+	if u == nil || u.PromptTokens != 20 || u.CompletionTokens != 35 {
+		t.Fatalf("usage = %+v, want 20 in and 35 out", u)
+	}
+	if u.PromptTokens+u.CompletionTokens != 55 {
+		t.Errorf("the counts do not add up to the API's total of 55: %+v", u)
+	}
+	if u.CachedTokens != 0 || u.Reports != 0 {
+		t.Errorf("thinking is not a cache field: %+v", u)
+	}
+}
+
+// The cache's report is the same whether or not the model thought.
+func TestFraming_ThinkingTokensLeaveTheCacheReportAlone(t *testing.T) {
+	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":80,"candidatesTokenCount":5,"thoughtsTokenCount":7}}`+"\n\n")
+	u := events[len(events)-1].Usage
+	if u == nil || u.CompletionTokens != 12 || u.CachedTokens != 80 || u.Reports != cache.FieldCachedContent {
+		t.Errorf("usage = %+v", u)
+	}
+}
