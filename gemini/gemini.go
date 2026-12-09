@@ -49,8 +49,6 @@ type Provider struct {
 	baseURL string
 	model   string
 	cache   *geminiContextCache
-	// dropSignatures is ResolveOpts.DropThoughtSignatures.
-	dropSignatures bool
 	// Deadline ends a turn whose stream stops writing (internal/idle).
 	idle.Deadline
 	classify func(error) error
@@ -73,7 +71,6 @@ func New(opts llm.ResolveOpts) (*Provider, error) {
 		Deadline: idle.Of(opts.StreamIdleSeconds),
 		classify: failure.NewClassifier("gemini", llm.CurrentApp().KeyVars("GEMINI_API_KEY"), key),
 	}
-	p.dropSignatures = opts.DropThoughtSignatures
 	p.cache = newGeminiContextCache(cacheTTLDuration(cache.TTLOrDefault(opts.CacheTTL)), p.createCache)
 	return p, nil
 }
@@ -87,9 +84,6 @@ func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 	}
 
 	contents, systemInstruction := toGeminiContents(messages)
-	if g.dropSignatures {
-		contents = withoutSignatures(contents, model)
-	}
 
 	req := &generateRequest{
 		Contents:          contents,
@@ -130,7 +124,7 @@ func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 // exactly one with Done set. A failure at any point, the request's own
 // included, arrives that way and not as an error from StreamCompletion.
 func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, req *generateRequest, ch chan<- llm.StreamEvent) {
-	acc := &accumulator{dropSignatures: g.dropSignatures}
+	acc := &accumulator{}
 	send := idle.NewSender(ctx, ch, watch.Grace()).Send
 	fail := func(err error) {
 		// The function calls already delivered travel with the failure, so a
@@ -503,95 +497,6 @@ func decodeSignature(sig string) []byte {
 		return nil
 	}
 	return out
-}
-
-// signaturePlaceholder is the value Google documents for a function call
-// whose real signature is not available: sent in the signature field, it skips
-// the validation. The field holds bytes, so these bytes travel base64-encoded
-// like every real signature, which is what Google's client libraries send
-// when given this text.
-//
-// Unconfirmed against the live API: Google's documentation does not show the
-// wire form. The alternative is the literal string on the wire, which would
-// need the part's signature to be a string-backed type.
-const signaturePlaceholder = "skip_thought_signature_validator"
-
-// needsCallSignature reports whether a request for the model must carry a
-// signature on its function calls. It is false only for a name recognisably
-// Gemini 1.x or 2.x, whose models take a call without one. It leans the other
-// way for a name it does not recognise, an alias or a model newer than this
-// code: one that requires a signature fails the request outright without it,
-// and every future model can be expected to require it, while a placeholder
-// sent to one that does not is ignored.
-func needsCallSignature(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if i := strings.LastIndex(model, "/"); i >= 0 {
-		model = model[i+1:]
-	}
-	for _, old := range []string{"gemini-1", "gemini-2"} {
-		if rest, ok := strings.CutPrefix(model, old); ok {
-			// gemini-20 is not 2.0.
-			return rest != "" && rest[0] >= '0' && rest[0] <= '9'
-		}
-	}
-	return true
-}
-
-// withoutSignatures is the request with no thought part and no real signature,
-// whatever the history holds. The exception is the first function call of
-// each model turn in the current turn, the one the API validates: it carries
-// the placeholder when the model needs one. The current turn starts at the
-// last user content; a tool result is a function content, so it does not
-// start one.
-func withoutSignatures(contents []content, model string) []content {
-	kept := make([]content, 0, len(contents))
-	// dropped is set while the content before this one was removed for
-	// holding nothing but thinking. Its neighbours then meet, and two contents
-	// of one role in a row are joined so the request still takes turns.
-	dropped := false
-	for _, c := range contents {
-		var parts []part
-		for _, p := range c.Parts {
-			if p.Thought {
-				continue
-			}
-			p.ThoughtSignature = nil
-			parts = append(parts, p)
-		}
-		if len(parts) == 0 && len(c.Parts) > 0 {
-			dropped = true
-			continue
-		}
-		if last := len(kept) - 1; dropped && last >= 0 && kept[last].Role == c.Role {
-			kept[last].Parts = append(kept[last].Parts, parts...)
-			dropped = false
-			continue
-		}
-		dropped = false
-		c.Parts = parts
-		kept = append(kept, c)
-	}
-	if !needsCallSignature(model) {
-		return kept
-	}
-	start := 0
-	for i, c := range kept {
-		if c.Role == "user" {
-			start = i + 1
-		}
-	}
-	for _, c := range kept[start:] {
-		if c.Role != "model" {
-			continue
-		}
-		for i := range c.Parts {
-			if c.Parts[i].FunctionCall != nil {
-				c.Parts[i].ThoughtSignature = []byte(signaturePlaceholder)
-				break
-			}
-		}
-	}
-	return kept
 }
 
 // appendThought folds one streamed thought part into the reasoning blocks.
