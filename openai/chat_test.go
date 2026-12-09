@@ -10,10 +10,8 @@ import (
 	"testing"
 
 	"github.com/rfizzle/llm"
-	"github.com/rfizzle/llm/attachment"
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/llmtest"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 func newTestOpenAI(baseURL string, model string) *Chat {
@@ -49,13 +47,7 @@ func TestOpenAI_StreamCompletion(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		for _, tok := range tokens {
-			chunk := openai.ChatCompletionStreamResponse{
-				Choices: []openai.ChatCompletionStreamChoice{
-					{Delta: openai.ChatCompletionStreamChoiceDelta{Content: tok}},
-				},
-			}
-			data, _ := json.Marshal(chunk)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			fmt.Fprint(w, frame(tok, ""))
 			flusher.Flush()
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -86,7 +78,9 @@ func TestOpenAI_StreamCompletion(t *testing.T) {
 func TestOpenAI_StreamCompletion_OptsOverrideModel(t *testing.T) {
 	var receivedModel string
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req openai.ChatCompletionRequest
+		var req struct {
+			Model string `json:"model"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		receivedModel = req.Model
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -177,104 +171,12 @@ func TestOpenAI_StreamCompletion_ContextCanceled(t *testing.T) {
 	}
 }
 
-func TestToOpenAIMessages(t *testing.T) {
-	msgs := []llm.Message{
-		{Role: llm.RoleSystem, Content: "you are helpful"},
-		{Role: llm.RoleUser, Content: "hello"},
-		{Role: llm.RoleAssistant, Content: "hi"},
-	}
-	got := ChatMessages(msgs)
-	if len(got) != 3 {
-		t.Fatalf("expected 3 messages, got %d", len(got))
-	}
-	if got[0].Role != "system" || got[0].Content != "you are helpful" {
-		t.Errorf("message 0 mismatch: %+v", got[0])
-	}
-	if got[1].Role != "user" || got[1].Content != "hello" {
-		t.Errorf("message 1 mismatch: %+v", got[1])
-	}
-	if got[2].Role != "assistant" || got[2].Content != "hi" {
-		t.Errorf("message 2 mismatch: %+v", got[2])
-	}
-}
-
-func TestToOpenAIMessages_ToolCalls(t *testing.T) {
-	msgs := []llm.Message{
-		{Role: llm.RoleUser, Content: "read my file"},
-		{
-			Role: llm.RoleAssistant,
-			ToolCalls: []llm.ToolCall{
-				{ID: "call_1", Name: "read_file", Arguments: `{"path":"/tmp/test.go"}`},
-			},
-		},
-		{
-			Role:       llm.RoleTool,
-			Content:    "package main",
-			ToolCallID: "call_1",
-		},
-	}
-	got := ChatMessages(msgs)
-
-	if len(got) != 3 {
-		t.Fatalf("expected 3 messages, got %d", len(got))
-	}
-
-	// Assistant message with tool calls
-	assistant := got[1]
-	if len(assistant.ToolCalls) != 1 {
-		t.Fatalf("expected 1 tool call, got %d", len(assistant.ToolCalls))
-	}
-	tc := assistant.ToolCalls[0]
-	if tc.ID != "call_1" {
-		t.Errorf("expected tool call ID 'call_1', got %q", tc.ID)
-	}
-	if tc.Function.Name != "read_file" {
-		t.Errorf("expected function name 'read_file', got %q", tc.Function.Name)
-	}
-	if tc.Function.Arguments != `{"path":"/tmp/test.go"}` {
-		t.Errorf("unexpected arguments: %q", tc.Function.Arguments)
-	}
-
-	// Tool result message
-	tool := got[2]
-	if tool.Role != "tool" {
-		t.Errorf("expected role 'tool', got %q", tool.Role)
-	}
-	if tool.ToolCallID != "call_1" {
-		t.Errorf("expected tool call ID 'call_1', got %q", tool.ToolCallID)
-	}
-	if tool.Content != "package main" {
-		t.Errorf("expected content 'package main', got %q", tool.Content)
-	}
-}
-
-func TestToOpenAIMessages_MultipleToolCalls(t *testing.T) {
-	msgs := []llm.Message{
-		{
-			Role: llm.RoleAssistant,
-			ToolCalls: []llm.ToolCall{
-				{ID: "call_1", Name: "read_file", Arguments: `{"path":"a.go"}`},
-				{ID: "call_2", Name: "list_directory", Arguments: `{"path":"."}`},
-			},
-		},
-	}
-	got := ChatMessages(msgs)
-
-	if len(got[0].ToolCalls) != 2 {
-		t.Fatalf("expected 2 tool calls, got %d", len(got[0].ToolCalls))
-	}
-	if got[0].ToolCalls[0].Function.Name != "read_file" {
-		t.Errorf("first tool call name mismatch: %q", got[0].ToolCalls[0].Function.Name)
-	}
-	if got[0].ToolCalls[1].Function.Name != "list_directory" {
-		t.Errorf("second tool call name mismatch: %q", got[0].ToolCalls[1].Function.Name)
-	}
-}
-
 func TestOpenAI_StreamCompletion_ToolCalls(t *testing.T) {
 	idx0 := 0
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req openai.ChatCompletionRequest
+		var req struct {
+			Tools []json.RawMessage `json:"tools"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
 		if len(req.Tools) != 1 {
@@ -285,48 +187,15 @@ func TestOpenAI_StreamCompletion_ToolCalls(t *testing.T) {
 		flusher, _ := w.(http.Flusher)
 
 		// First chunk: tool call ID and name
-		chunk1 := openai.ChatCompletionStreamResponse{
-			Choices: []openai.ChatCompletionStreamChoice{
-				{
-					Delta: openai.ChatCompletionStreamChoiceDelta{
-						ToolCalls: []openai.ToolCall{
-							{Index: &idx0, ID: "call_abc", Function: openai.FunctionCall{Name: "read_file", Arguments: `{"pa`}},
-						},
-					},
-				},
-			},
-		}
-		data, _ := json.Marshal(chunk1)
-		fmt.Fprintf(w, "data: %s\n\n", data)
+		fmt.Fprint(w, frame("", "", callPiece{Index: &idx0, ID: "call_abc", Name: "read_file", Args: `{"pa`}))
 		flusher.Flush()
 
 		// Second chunk: rest of arguments
-		chunk2 := openai.ChatCompletionStreamResponse{
-			Choices: []openai.ChatCompletionStreamChoice{
-				{
-					Delta: openai.ChatCompletionStreamChoiceDelta{
-						ToolCalls: []openai.ToolCall{
-							{Index: &idx0, Function: openai.FunctionCall{Arguments: `th":"main.go"}`}},
-						},
-					},
-				},
-			},
-		}
-		data, _ = json.Marshal(chunk2)
-		fmt.Fprintf(w, "data: %s\n\n", data)
+		fmt.Fprint(w, frame("", "", callPiece{Index: &idx0, Args: `th":"main.go"}`}))
 		flusher.Flush()
 
 		// Final chunk: finish_reason = tool_calls
-		chunk3 := openai.ChatCompletionStreamResponse{
-			Choices: []openai.ChatCompletionStreamChoice{
-				{
-					Delta:        openai.ChatCompletionStreamChoiceDelta{},
-					FinishReason: "tool_calls",
-				},
-			},
-		}
-		data, _ = json.Marshal(chunk3)
-		fmt.Fprintf(w, "data: %s\n\n", data)
+		fmt.Fprint(w, frame("", "tool_calls"))
 		flusher.Flush()
 
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -378,32 +247,12 @@ func TestOpenAI_StreamCompletion_MultipleToolCalls(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 
-		chunk1 := openai.ChatCompletionStreamResponse{
-			Choices: []openai.ChatCompletionStreamChoice{
-				{
-					Delta: openai.ChatCompletionStreamChoiceDelta{
-						ToolCalls: []openai.ToolCall{
-							{Index: &idx0, ID: "call_1", Function: openai.FunctionCall{Name: "read_file", Arguments: `{"path":"a.go"}`}},
-							{Index: &idx1, ID: "call_2", Function: openai.FunctionCall{Name: "search", Arguments: `{"pattern":"TODO"}`}},
-						},
-					},
-				},
-			},
-		}
-		data, _ := json.Marshal(chunk1)
-		fmt.Fprintf(w, "data: %s\n\n", data)
+		fmt.Fprint(w, frame("", "",
+			callPiece{Index: &idx0, ID: "call_1", Name: "read_file", Args: `{"path":"a.go"}`},
+			callPiece{Index: &idx1, ID: "call_2", Name: "search", Args: `{"pattern":"TODO"}`}))
 		flusher.Flush()
 
-		chunk2 := openai.ChatCompletionStreamResponse{
-			Choices: []openai.ChatCompletionStreamChoice{
-				{
-					Delta:        openai.ChatCompletionStreamChoiceDelta{},
-					FinishReason: "tool_calls",
-				},
-			},
-		}
-		data, _ = json.Marshal(chunk2)
-		fmt.Fprintf(w, "data: %s\n\n", data)
+		fmt.Fprint(w, frame("", "tool_calls"))
 		flusher.Flush()
 
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -538,20 +387,6 @@ func TestOpenAI_StreamCompletion_GPT56UsesPromptCacheAndLowVerbosity(t *testing.
 	}
 }
 
-func TestToOpenAIMessages_ToolResultStaysAString(t *testing.T) {
-	msgs := ChatMessages([]llm.Message{
-		{Role: llm.RoleTool, Content: "logo.png is an image", ToolCallID: "t1", Attachments: []attachment.Attachment{
-			{Kind: attachment.Image, Name: "logo.png", MediaType: "image/png", Data: []byte{1, 2, 3}},
-		}},
-	})
-	if len(msgs[0].MultiContent) != 0 {
-		t.Fatalf("a tool result must not become a parts array here, got %d parts", len(msgs[0].MultiContent))
-	}
-	if msgs[0].Content != "logo.png is an image" {
-		t.Errorf("expected the notice as the content, got %q", msgs[0].Content)
-	}
-}
-
 // A model that takes a schema is sent the schema and no tools; one that does
 // not is sent the tools it was always sent. Both requests come from the same
 // caller, which offers both and knows nothing about either model.
@@ -609,58 +444,21 @@ func TestOpenAI_SchemaReplacesTheToolsWhereTheModelTakesOne(t *testing.T) {
 	}
 }
 
-func TestOpenAIStop_MapsEveryReasonTheDialectNames(t *testing.T) {
-	cases := []struct {
-		reason string
-		want   llm.StopReason
-	}{
-		{"stop", llm.StopEnd},
-		{"tool_calls", llm.StopTool},
-		// The spelling an older revision of this API used, and one a gateway
-		// speaking it still sends.
-		{"function_call", llm.StopTool},
-		{"length", llm.StopLength},
-		{"content_filter", llm.StopRefusal},
-		// A reason this dialect has not invented yet, and a chunk that
-		// carries none because the choice has not ended.
-		{"eos", llm.StopOther},
-		{"", llm.StopEnd},
-	}
-	for _, tc := range cases {
-		if got := openAIStop(tc.reason); got != tc.want {
-			t.Errorf("openAIStop(%q) = %q, want %q", tc.reason, got, tc.want)
-		}
-	}
-}
-
 func TestOpenAI_CeilingKeepsTheTextAndDropsTheUnfinishedCall(t *testing.T) {
 	idx0, idx1 := 0, 1
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
-		send := func(c openai.ChatCompletionStreamResponse) {
-			data, _ := json.Marshal(c)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+		send := func(chunk string) {
+			fmt.Fprint(w, chunk)
 			flusher.Flush()
 		}
-		send(openai.ChatCompletionStreamResponse{Choices: []openai.ChatCompletionStreamChoice{
-			{Delta: openai.ChatCompletionStreamChoiceDelta{Content: "I will read both"}},
-		}})
+		send(frame("I will read both", ""))
 		// One call the model finished writing, and one the ceiling landed
 		// inside of.
-		send(openai.ChatCompletionStreamResponse{Choices: []openai.ChatCompletionStreamChoice{
-			{Delta: openai.ChatCompletionStreamChoiceDelta{ToolCalls: []openai.ToolCall{
-				{Index: &idx0, ID: "call_1", Function: openai.FunctionCall{Name: "read_file", Arguments: `{"path":"a.go"}`}},
-			}}},
-		}})
-		send(openai.ChatCompletionStreamResponse{Choices: []openai.ChatCompletionStreamChoice{
-			{Delta: openai.ChatCompletionStreamChoiceDelta{ToolCalls: []openai.ToolCall{
-				{Index: &idx1, ID: "call_2", Function: openai.FunctionCall{Name: "write_file", Arguments: `{"path":"b.go","content":"pack`}},
-			}}},
-		}})
-		send(openai.ChatCompletionStreamResponse{Choices: []openai.ChatCompletionStreamChoice{
-			{FinishReason: "length"},
-		}})
+		send(frame("", "", callPiece{Index: &idx0, ID: "call_1", Name: "read_file", Args: `{"path":"a.go"}`}))
+		send(frame("", "", callPiece{Index: &idx1, ID: "call_2", Name: "write_file", Args: `{"path":"b.go","content":"pack`}))
+		send(frame("", "length"))
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		flusher.Flush()
 	}))

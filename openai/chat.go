@@ -203,7 +203,4 @@ func init() {
 		"gpt-4.1",
 		"gpt-4o",
 	})
-	// The compatible endpoints and OpenRouter still send through the SDK, and
-	// import this package, so their errors are read through this one.
-	failure.RegisterErrorShape(errorShape)
 }

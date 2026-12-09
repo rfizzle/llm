@@ -2,7 +2,6 @@ package openai
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/llmtest"
 	"github.com/rfizzle/llm/internal/testhttp"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 func TestStream_OpenAIReportsArgumentFragmentsInOrder(t *testing.T) {
@@ -19,18 +17,12 @@ func TestStream_OpenAIReportsArgumentFragmentsInOrder(t *testing.T) {
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
-		chunks := []openai.ChatCompletionStreamResponse{
-			{Choices: []openai.ChatCompletionStreamChoice{{Delta: openai.ChatCompletionStreamChoiceDelta{ToolCalls: []openai.ToolCall{
-				{Index: &idx0, ID: "call_abc", Function: openai.FunctionCall{Name: "write_file", Arguments: `{"pa`}},
-			}}}}},
-			{Choices: []openai.ChatCompletionStreamChoice{{Delta: openai.ChatCompletionStreamChoiceDelta{ToolCalls: []openai.ToolCall{
-				{Index: &idx0, Function: openai.FunctionCall{Arguments: `th":"main.go"}`}},
-			}}}}},
-			{Choices: []openai.ChatCompletionStreamChoice{{FinishReason: "tool_calls"}}},
-		}
-		for _, chunk := range chunks {
-			data, _ := json.Marshal(chunk)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+		for _, chunk := range []string{
+			frame("", "", callPiece{Index: &idx0, ID: "call_abc", Name: "write_file", Args: `{"pa`}),
+			frame("", "", callPiece{Index: &idx0, Args: `th":"main.go"}`}),
+			frame("", "tool_calls"),
+		} {
+			fmt.Fprint(w, chunk)
 			flusher.Flush()
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -66,17 +58,11 @@ func TestStream_ABrokenStreamKeepsOnlyTheCallsThatAreWhole(t *testing.T) {
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
-		chunks := []openai.ChatCompletionStreamResponse{
-			{Choices: []openai.ChatCompletionStreamChoice{{Delta: openai.ChatCompletionStreamChoiceDelta{ToolCalls: []openai.ToolCall{
-				{Index: &idx0, ID: "call_done", Function: openai.FunctionCall{Name: "read_file", Arguments: `{"path":"main.go"}`}},
-			}}}}},
-			{Choices: []openai.ChatCompletionStreamChoice{{Delta: openai.ChatCompletionStreamChoiceDelta{ToolCalls: []openai.ToolCall{
-				{Index: &idx1, ID: "call_half", Function: openai.FunctionCall{Name: "write_file", Arguments: `{"path":"ma`}},
-			}}}}},
-		}
-		for _, chunk := range chunks {
-			data, _ := json.Marshal(chunk)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+		for _, chunk := range []string{
+			frame("", "", callPiece{Index: &idx0, ID: "call_done", Name: "read_file", Args: `{"path":"main.go"}`}),
+			frame("", "", callPiece{Index: &idx1, ID: "call_half", Name: "write_file", Args: `{"path":"ma`}),
+		} {
+			fmt.Fprint(w, chunk)
 			flusher.Flush()
 		}
 		// The wire ends after the fragments, which is the recovery case: a
