@@ -20,7 +20,7 @@ TRACKED_GOFILES=$(shell git ls-files '*.go')
 PROJECT_PACKAGES=$(shell go list ./...)
 SKILLS_SOURCE ?= ../skills
 
-.PHONY: all fmt fmt-check vet lint test integration docs-check skills-sync skills-check ci model-data help
+.PHONY: all fmt fmt-check vet lint test integration docs-check deps-check skills-sync skills-check ci model-data help
 
 all: help
 
@@ -52,13 +52,21 @@ lint: ## Run golangci-lint
 docs-check: ## Verify docs links and citations resolve, paths and make targets exist, and no work-item id leaks
 	@$(HERMETIC_ENV) $(GOCMD) run ./scripts/docscheck
 
+# The Anthropic backend speaks the API over net/http and links nothing outside
+# this module. A go list failure fails the target; it is not read as an empty
+# answer.
+deps-check: ## Fail if the Anthropic backend links a package outside this module
+	@deps="$$($(HERMETIC_ENV) $(GOCMD) list -mod=readonly -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./anthropic)" || exit 1; \
+	foreign="$$(printf '%s\n' "$$deps" | grep -v -e '^$$' -e '^github.com/rfizzle/llm$$' -e '^github.com/rfizzle/llm/' || true)"; \
+	if [ -n "$$foreign" ]; then echo "The Anthropic backend links packages outside this module:"; echo "$$foreign"; exit 1; fi
+
 skills-sync: ## Refresh the shared skills from $(SKILLS_SOURCE); add new ones with SKILLS="a b" (local only)
 	@$(SKILLS_SOURCE)/scripts/sync -C . $(SKILLS)
 
 skills-check: ## Fail if a vendored shared skill differs from the copy recorded in .agents/skills/shared.sum
 	@$(HERMETIC_ENV) $(GOCMD) run ./scripts/skillscheck
 
-ci: fmt-check vet lint test docs-check skills-check ## Run every check CI runs
+ci: fmt-check vet lint test docs-check deps-check skills-check ## Run every check CI runs
 
 ## Test:
 # Cacheable on purpose: nothing here adds -count=1, and a test must not chdir.
