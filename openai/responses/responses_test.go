@@ -739,6 +739,34 @@ func TestResponses_CeilingKeepsTheTextAndDropsTheUnfinishedCall(t *testing.T) {
 	}
 }
 
+// A response the API filtered fails the turn and says why, after the words
+// that had already streamed.
+func TestResponses_AFilteredResponseIsAFailure(t *testing.T) {
+	events := []string{
+		`data: {"type":"response.output_text.delta","delta":"half"}`,
+		`data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[],"usage":{"input_tokens":10,"output_tokens":2}}}`,
+	}
+	p := newTestResponses(responsesServer(t, events, nil).URL, "gpt-5")
+	ch, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	var final llm.StreamEvent
+	for ev := range ch {
+		text += ev.Token
+		if ev.Done {
+			final = ev
+		}
+	}
+	if text != "half" {
+		t.Errorf("the words before the filter still stream: %q", text)
+	}
+	if final.Err == nil || !strings.Contains(final.Err.Error(), "declined by the model's safety system (content_filter)") {
+		t.Fatalf("a filtered response is a failure naming the reason: %+v", final)
+	}
+}
+
 // TestOpenAIResponses_ReplaysOnlyTheCurrentChain: this API's own guidance is
 // to pass back the reasoning items since the last user message and no more —
 // outside its newest models an earlier turn's reasoning is not rendered into

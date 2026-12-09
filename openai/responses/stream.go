@@ -245,6 +245,16 @@ func streamResponses(ctx context.Context, resp *http.Response, classify func(err
 					blocks = reasoning
 				}
 				stop := responsesStop(ev)
+				if stop == llm.StopRefusal {
+					// A response the API filtered is a failure that says
+					// so, as a declined reply is on every other dialect,
+					// and not a finished reply with nothing in it.
+					send(llm.StreamEvent{Err: classify(&failure.APIError{
+						Message:   "request was declined by the model's safety system (content_filter)",
+						RequestID: resp.Header.Get("x-request-id"),
+					}), Done: true})
+					return
+				}
 				if stop == llm.StopLength {
 					// A ceiling reached mid-call keeps only the calls that
 					// are whole. This API sends a call's finished arguments

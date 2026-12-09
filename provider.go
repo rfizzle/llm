@@ -242,7 +242,9 @@ const (
 	// act from asking the question again.
 	StopLength StopReason = "length"
 	// StopRefusal is a reply the model declined to give. Continuing it asks
-	// for the same refusal a second time.
+	// for the same refusal a second time. The backends here end such a turn
+	// in a failure that says why and do not deliver this; it stays for a
+	// provider written elsewhere.
 	StopRefusal StopReason = "refusal"
 	// StopOther is an ending a dialect named and this set does not — a stop
 	// sequence, a recitation block, a call the API could not parse. It is a
