@@ -49,14 +49,14 @@ that tells a person how to sign in. Until it does, the library says "llm".
 
 ## Backends resolved by name
 
-Each backend registers its provider names, defaults, model catalog and, where
-it is built on a vendor SDK, the reader for that SDK's error shape when its
-package is imported, the way a `database/sql` driver does. Resolving a provider by name answers for the
-imported backends and no others, and the root package imports none of them.
+Each backend registers its provider names, defaults and model catalog when its
+package is imported, the way a `database/sql` driver does. Resolving a provider
+by name answers for the imported backends and no others, and the root package
+imports none of them.
 
-Why: an application links the vendor SDKs it ships and no others, and the
-set of built-in providers is exactly the set it imported. An application that
-holds a configured client of its own builds the provider directly instead.
+Why: an application links the backends it ships and no others, and the set of
+built-in providers is exactly the set it imported. An application that holds a
+configured client of its own builds the provider directly instead.
 
 ## The vocabularies are packages
 
