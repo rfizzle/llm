@@ -519,7 +519,7 @@ func classFromMessage(message string) (Class, bool) {
 }
 
 // statusPattern finds a three-digit HTTP status written into a message, in
-// the shapes the SDKs write it: `Error 429:`, `status 503`, `HTTP 401`.
+// the shapes a client writes it: `Error 429:`, `status 503`, `HTTP 401`.
 var statusPattern = regexp.MustCompile(`(?i)\b(?:error|status|status code|http)[: ]+(\d{3})\b`)
 
 func statusFromMessage(message string) int {
@@ -559,41 +559,17 @@ func retryAfter(message string) time.Duration {
 	return time.Duration(value * float64(unit))
 }
 
-// ErrorShape reads the status and the provider's own message out of the typed
-// error one SDK returns, and says whether err was one. A backend registers its
-// SDK's reader with RegisterErrorShape, so this package links no SDK: the app
-// pays for the vendors it imported and no others.
-type ErrorShape func(err error) (status int, message string, ok bool)
-
-// errorShapes are the readers the imported backends registered. Each knows
-// one SDK's concrete error types and no two share one, so the order they
-// registered in cannot change an answer.
-var errorShapes []ErrorShape
-
-// RegisterErrorShape adds the reader for one SDK's errors. A backend calls it
-// from its init, beside RegisterBuiltin.
-func RegisterErrorShape(shape ErrorShape) {
-	errorShapes = append(errorShapes, shape)
-}
-
 // errorShape pulls the status and the provider's own message out of an error:
-// the refusal a dialect read off the wire itself, then whatever an imported
-// backend's SDK returned, then the error's own words.
+// the refusal a dialect read off the wire, then the error's own words.
 func errorShape(err error) (int, string) {
 	var coded *APIError
 	if errors.As(err, &coded) {
 		return coded.Status, coded.Message
 	}
-	for _, shape := range errorShapes {
-		if status, message, ok := shape(err); ok {
-			return status, message
-		}
-	}
 	return 0, err.Error()
 }
 
-// APIError is a refusal as the endpoint wrote it, for the dialect that reads
-// the wire itself rather than through an SDK's error type: the status (zero
+// APIError is a refusal as the endpoint wrote it: the status (zero
 // for a failure that arrived on an open stream), the message, and the code,
 // param, request id and requested wait the classifier keeps on the Failure.
 type APIError struct {
@@ -613,7 +589,7 @@ func (e *APIError) Error() string { return e.Message }
 
 // IsNetworkError is the last question asked of an error that named nothing:
 // did it ever reach the provider. net.Error covers the timeouts and the
-// dials; the phrase table above covers what the SDKs wrap them in.
+// dials; the phrase table above covers what a client wraps them in.
 func IsNetworkError(err error) bool {
 	var netErr net.Error
 	if errors.As(err, &netErr) {
