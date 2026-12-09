@@ -76,3 +76,28 @@ func TestFraming_ALineOverTheCapEndsTheTurnWithAFailure(t *testing.T) {
 		t.Errorf("not classified: %v", last.Err)
 	}
 }
+
+// A frame that begins as an object and does not decode ends the turn as a
+// reply that was not the shape promised, with the calls finished before it.
+func TestFraming_AnEventThatIsNotJSONEndsTheTurn(t *testing.T) {
+	events := readFrames(`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{}"}}` + "\n\n" +
+		"data: {not json\n\n" + completedLine + "\n\n")
+	last := events[len(events)-1]
+	if !last.Done || last.Err == nil {
+		t.Fatalf("the turn should end in a failure: %+v", last)
+	}
+	if f, ok := failure.As(last.Err); !ok || f.Class != failure.ClassMalformed {
+		t.Fatalf("failure = %v, want the malformed class", last.Err)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].ID != "c1" {
+		t.Errorf("the finished call should ride the failure, got %+v", last.ToolCalls)
+	}
+}
+
+// Anything that does not begin as an object is noise and is skipped.
+func TestFraming_APayloadThatIsNoObjectIsSkipped(t *testing.T) {
+	events := readFrames("data: ping\n\ndata: 42\n\ndata: [DONE]\n\n" + completedLine + "\n\n")
+	if len(events) != 1 || !events[0].Done || events[0].Err != nil {
+		t.Errorf("events %+v", events)
+	}
+}

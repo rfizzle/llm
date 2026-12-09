@@ -106,6 +106,12 @@ delivered with its arguments as written, parseable or not: arguments that do
 not parse are the model's mistake, and the application answers the model that
 they were invalid, which it cannot do for a call it never received.
 
+A stream event that begins as a JSON object and does not decode ends the
+turn as a malformed reply, on every dialect, with the calls finished before
+it: skipping it could skip the one event that carried the answer, and the turn
+would end as the model saying nothing. A payload that is not an object at
+all, a bare ping, is noise and is skipped.
+
 A gateway holds a quiet stream open with an SSE comment or a ping. Each
 dialect hands it to the caller as an event that carries nothing, so a
 surface can tell a quiet live stream from one that has said nothing.

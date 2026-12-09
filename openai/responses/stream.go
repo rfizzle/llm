@@ -20,6 +20,7 @@ package responses
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 
 	"github.com/rfizzle/llm"
@@ -168,8 +169,16 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 			}
 			var ev responseEvent
 			if err := json.Unmarshal(payload, &ev); err != nil {
-				// A frame the client can't read is not worth failing the turn over.
-				continue
+				// A payload that is no JSON object at all is a gateway's noise
+				// (a bare ping), and is skipped. One that begins as an object
+				// and does not decode is an event this reader cannot read, and
+				// skipping it could skip the one that carries the answer:
+				// the turn would end as the model saying nothing.
+				if payload[0] != '{' {
+					continue
+				}
+				ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(fmt.Errorf("reading a stream event: %w", err)), Done: true}
+				return
 			}
 			// Every payload names its own type; the event line names it for
 			// one that does not.
