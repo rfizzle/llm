@@ -268,3 +268,50 @@ func TestFailure_TheExcerptOfAReplyIsBounded(t *testing.T) {
 		t.Error("the excerpt was cut inside a character")
 	}
 }
+
+// An error the stream reports after it began fails the turn as a classified
+// failure, with the status the error names, and the calls the model had
+// finished travel with it.
+func TestFailure_AMidStreamErrorEndsTheTurnWithTheFinishedCalls(t *testing.T) {
+	events := rawStream(t,
+		`data: {"candidates":[{"content":{"parts":[{"text":"on it"},{"functionCall":{"id":"c1","name":"read_file","args":{"path":"a"}}}]}}]}`+"\n\n"+
+			`data: {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}`+"\n\n"+
+			`data: {"candidates":[{"content":{"parts":[{"text":"never read"}]}}]}`+"\n\n")
+	last := events[len(events)-1]
+	if !last.Done || last.Err == nil {
+		t.Fatalf("the turn should end in a failure: %+v", last)
+	}
+	f, ok := failure.As(last.Err)
+	if !ok {
+		t.Fatalf("not classified: %v", last.Err)
+	}
+	if f.Class != failure.ClassOverloaded || f.Status != 503 || f.Code != "UNAVAILABLE" || f.Message != "The model is overloaded. Please try again later." {
+		t.Errorf("failure = class %q, status %d, code %q, message %q", f.Class, f.Status, f.Code, f.Message)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].ID != "c1" || last.ToolCalls[0].Arguments != `{"path":"a"}` {
+		t.Errorf("the finished call should ride the failure, got %+v", last.ToolCalls)
+	}
+	if got := textOf(events); got != "on it" {
+		t.Errorf("text = %q: nothing after the error is read", got)
+	}
+}
+
+// An error that is the first thing on the stream is the turn's failure, and not
+// a reply that was not a stream.
+func TestFailure_AnErrorBeforeAnyChunk(t *testing.T) {
+	events := rawStream(t, `data: {"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}`+"\n\n")
+	last := events[len(events)-1]
+	f, ok := failure.As(last.Err)
+	if !ok || f.Status != 429 || f.Code != "RESOURCE_EXHAUSTED" || f.Class == failure.ClassMalformed {
+		t.Errorf("failure = %+v", f)
+	}
+}
+
+// An error with no words of its own is still named.
+func TestFailure_AnErrorWithNoMessage(t *testing.T) {
+	events := rawStream(t, `data: {"error":{"code":500}}`+"\n\n")
+	f, ok := failure.As(events[len(events)-1].Err)
+	if !ok || f.Message != "the stream reported an error" || f.Status != 500 {
+		t.Errorf("failure = %+v", f)
+	}
+}

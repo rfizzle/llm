@@ -170,6 +170,10 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 			fail(fmt.Errorf("reading a stream chunk: %w", err))
 			return
 		}
+		if c.Error != nil {
+			fail(streamError(c.Error))
+			return
+		}
 		for _, ev := range acc.apply(&c) {
 			ch <- ev
 		}
