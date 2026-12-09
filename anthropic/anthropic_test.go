@@ -11,15 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/attachment"
 	"github.com/rfizzle/llm/cache"
 	"github.com/rfizzle/llm/capability"
 	"github.com/rfizzle/llm/catalog"
 	"github.com/rfizzle/llm/effort"
-	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/llmtest"
 	"github.com/rfizzle/llm/internal/testhttp"
 )
@@ -80,7 +77,7 @@ func TestToAnthropicMessages_ToolResultsMergeIntoOneUserTurn(t *testing.T) {
 		t.Fatalf("expected 3 messages with merged tool results, got %d", len(msgs))
 	}
 	last := msgs[2]
-	if string(last.Role) != "user" {
+	if last.Role != "user" {
 		t.Fatalf("tool results should be a user turn, got %s", last.Role)
 	}
 	if len(last.Content) != 2 {
@@ -90,7 +87,7 @@ func TestToAnthropicMessages_ToolResultsMergeIntoOneUserTurn(t *testing.T) {
 	if len(assistant.Content) != 2 {
 		t.Fatalf("expected 2 tool_use blocks on assistant turn, got %d", len(assistant.Content))
 	}
-	if assistant.Content[0].OfToolUse == nil || assistant.Content[0].OfToolUse.ID != "t1" {
+	if use, ok := assistant.Content[0].(*toolUseBlock); !ok || use.ID != "t1" {
 		t.Error("expected tool_use block with ID t1")
 	}
 }
@@ -104,10 +101,7 @@ func TestToAnthropicTools_SchemaMapped(t *testing.T) {
 	if len(tools) != 1 {
 		t.Fatalf("expected 1 tool, got %d", len(tools))
 	}
-	tp := tools[0].OfTool
-	if tp == nil {
-		t.Fatal("expected OfTool set")
-	}
+	tp := tools[0]
 	if tp.Name != "read_file" {
 		t.Errorf("unexpected name %q", tp.Name)
 	}
@@ -154,7 +148,7 @@ func TestToAnthropicTools_NestedDefsSurviveTheRoundTrip(t *testing.T) {
 		`"$defs":{"point":{"type":"object","properties":{"x":{"type":"number"},` +
 		`"y":{"type":"number"}},"required":["x","y"]}}}`
 	tools := toAnthropicTools([]llm.Tool{{Name: "move", Parameters: json.RawMessage(raw)}})
-	schema := marshalled(t, tools[0].OfTool.InputSchema)
+	schema := marshalled(t, tools[0].InputSchema)
 
 	var want map[string]any
 	if err := json.Unmarshal([]byte(raw), &want); err != nil {
@@ -499,13 +493,14 @@ func TestAnthropic_ThinkingBlocksSurviveIntoTheNextRequest(t *testing.T) {
 	if len(assistant.Content) != 2 {
 		t.Fatalf("expected thinking + tool_use on the assistant turn, got %d blocks", len(assistant.Content))
 	}
-	if assistant.Content[0].OfThinking == nil {
+	thinking, ok := assistant.Content[0].(*thinkingBlock)
+	if !ok {
 		t.Fatal("thinking must lead the assistant turn")
 	}
-	if assistant.Content[0].OfThinking.Signature != "sig-abc" {
-		t.Errorf("signature must go back exactly as received, got %q", assistant.Content[0].OfThinking.Signature)
+	if thinking.Signature != "sig-abc" {
+		t.Errorf("signature must go back exactly as received, got %q", thinking.Signature)
 	}
-	if assistant.Content[1].OfToolUse == nil {
+	if _, ok := assistant.Content[1].(*toolUseBlock); !ok {
 		t.Error("expected the tool_use block after the thinking")
 	}
 }
@@ -524,7 +519,7 @@ func TestAnthropicReasoning_DropsUnsignedBlocks(t *testing.T) {
 	if len(blocks) != 2 {
 		t.Fatalf("expected the redacted block and the text, got %d blocks", len(blocks))
 	}
-	if blocks[0].OfRedactedThinking == nil || blocks[0].OfRedactedThinking.Data != "opaque" {
+	if redacted, ok := blocks[0].(*redactedThinkingBlock); !ok || redacted.Data != "opaque" {
 		t.Errorf("redacted thinking must survive unchanged, got %+v", blocks[0])
 	}
 }
@@ -625,21 +620,21 @@ func TestToAnthropicMessages_ToolResultCarriesAnImage(t *testing.T) {
 			{Kind: attachment.Text, Name: "notes.txt", MediaType: "text/plain", Data: []byte("hi")},
 		}},
 	})
-	result := msgs[len(msgs)-1].Content[0].OfToolResult
+	result, _ := msgs[len(msgs)-1].Content[0].(*toolResultBlock)
 	if result == nil {
 		t.Fatal("expected a tool_result block")
 	}
 	if len(result.Content) != 2 {
 		t.Fatalf("expected the text and the image and nothing else, got %d blocks", len(result.Content))
 	}
-	if result.Content[0].OfText == nil || result.Content[0].OfText.Text != "logo.png is an image" {
+	if text, ok := result.Content[0].(*textBlock); !ok || text.Text != "logo.png is an image" {
 		t.Error("the notice should lead the block")
 	}
-	img := result.Content[1].OfImage
-	if img == nil || img.Source.OfBase64 == nil {
+	img, _ := result.Content[1].(*imageBlock)
+	if img == nil || img.Source.Type != "base64" {
 		t.Fatal("expected the image as an inline base64 source")
 	}
-	if got := string(img.Source.OfBase64.MediaType); got != "image/png" {
+	if got := img.Source.MediaType; got != "image/png" {
 		t.Errorf("expected image/png, got %q", got)
 	}
 }
@@ -649,11 +644,11 @@ func TestToAnthropicMessages_ToolResultWithoutAnImageIsTextAlone(t *testing.T) {
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "t1", Name: "read_file"}}},
 		{Role: llm.RoleTool, Content: "error: no such file", ToolCallID: "t1"},
 	})
-	result := msgs[len(msgs)-1].Content[0].OfToolResult
+	result, _ := msgs[len(msgs)-1].Content[0].(*toolResultBlock)
 	if result == nil || len(result.Content) != 1 {
 		t.Fatalf("expected one text block, got %+v", result)
 	}
-	if result.IsError.Value != true {
+	if !result.IsError {
 		t.Error("an error result should still be marked as one")
 	}
 }
@@ -766,19 +761,19 @@ func TestAnthropic_NoSchemaSendsTheToolAndNoOutputFormat(t *testing.T) {
 
 func TestAnthropicStop_MapsEveryReasonTheDialectNames(t *testing.T) {
 	cases := []struct {
-		reason anthropic.StopReason
+		reason string
 		want   llm.StopReason
 	}{
-		{anthropic.StopReasonEndTurn, llm.StopEnd},
-		{anthropic.StopReasonToolUse, llm.StopTool},
-		{anthropic.StopReasonMaxTokens, llm.StopLength},
-		{anthropic.StopReasonRefusal, llm.StopRefusal},
-		{anthropic.StopReasonStopSequence, llm.StopOther},
-		{anthropic.StopReasonPauseTurn, llm.StopOther},
-		{anthropic.StopReasonModelContextWindowExceeded, llm.StopOther},
+		{"end_turn", llm.StopEnd},
+		{"tool_use", llm.StopTool},
+		{"max_tokens", llm.StopLength},
+		{"refusal", llm.StopRefusal},
+		{"stop_sequence", llm.StopOther},
+		{"pause_turn", llm.StopOther},
+		{"model_context_window_exceeded", llm.StopOther},
 		// A reason this dialect has not invented yet, and a stream that
 		// ended before the delta that carries one.
-		{anthropic.StopReason("something_new"), llm.StopOther},
+		{"something_new", llm.StopOther},
 		{"", llm.StopEnd},
 	}
 	for _, tc := range cases {
@@ -842,10 +837,11 @@ func TestAnthropic_CeilingKeepsTheTextAndDropsTheUnfinishedCall(t *testing.T) {
 
 // thinkingBlocks counts the thinking and redacted-thinking blocks a converted
 // turn carries, which is what a replay policy is a statement about.
-func thinkingBlocks(msg anthropic.MessageParam) int {
+func thinkingBlocks(msg message) int {
 	var n int
 	for _, b := range msg.Content {
-		if b.OfThinking != nil || b.OfRedactedThinking != nil {
+		switch b.(type) {
+		case *thinkingBlock, *redactedThinkingBlock:
 			n++
 		}
 	}
@@ -880,8 +876,8 @@ func TestAnthropicReasoning_ReplaysOnlyTheCurrentChain(t *testing.T) {
 	if n := thinkingBlocks(last); n != 1 {
 		t.Fatalf("the current chain's thinking must go back, got %d blocks", n)
 	}
-	if last.Content[0].OfThinking.Signature != "now" {
-		t.Errorf("the wrong turn's thinking survived: %+v", last.Content[0].OfThinking)
+	if got, _ := last.Content[0].(*thinkingBlock); got == nil || got.Signature != "now" {
+		t.Errorf("the wrong turn's thinking survived: %+v", last.Content[0])
 	}
 }
 
@@ -906,18 +902,14 @@ func TestAnthropicReasoning_KeepsTheTurnAUserMessageInterrupted(t *testing.T) {
 }
 
 func newTestAnthropic(opts llm.ResolveOpts) *Provider {
-	clientOpts := []option.RequestOption{
-		option.WithAPIKey(cmp.Or(opts.APIKey, "sk-test")),
-		option.WithHTTPClient(llmtest.HTTP.Client()),
-	}
-	if opts.BaseURL != "" {
-		clientOpts = append(clientOpts, option.WithBaseURL(opts.BaseURL))
-	}
-	p := NewNamed(
-		anthropic.NewClient(clientOpts...), opts.Model, "anthropic", opts.CacheTTL,
-	)
-	p.Deadline = idle.Of(opts.StreamIdleSeconds)
-	return p
+	return NewWith(Config{
+		HTTPClient:        llmtest.HTTP.Client(),
+		APIKey:            cmp.Or(opts.APIKey, "sk-test"),
+		BaseURL:           opts.BaseURL,
+		Model:             opts.Model,
+		CacheTTL:          opts.CacheTTL,
+		StreamIdleSeconds: opts.StreamIdleSeconds,
+	})
 }
 
 // The Messages API says which lifetime it wrote the cache for. A request

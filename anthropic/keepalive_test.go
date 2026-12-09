@@ -65,25 +65,3 @@ func TestStream_AKeepaliveIsAnEvent(t *testing.T) {
 		})
 	}
 }
-
-// The sniffer reads a ping that is split across reads, and never mistakes a
-// line that only starts like one.
-func TestStream_ThePingSnifferReadsAcrossReads(t *testing.T) {
-	var got int
-	var s pingSniffer
-	s.onPing = func() { got++ }
-	for _, piece := range []string{"event: pi", "ng\r\ndata: {}\n\nevent: pings\n", ": hi", "\n\n", "data: :\n"} {
-		s.ReadCloser = readCloser(piece)
-		if _, err := s.Read(make([]byte, 64)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got != 2 {
-		t.Errorf("pings = %d, want 2 (the event line and the comment)", got)
-	}
-}
-
-type readCloser string
-
-func (r readCloser) Read(b []byte) (int, error) { return copy(b, r), nil }
-func (r readCloser) Close() error               { return nil }
