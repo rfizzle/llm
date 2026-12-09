@@ -388,7 +388,7 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		defer resp.Body.Close()
 		return nil, o.classify(httpError(resp))
 	}
-	return streamResponses(resp.Body, o.classify, watch, rename), nil
+	return streamResponses(resp, o.classify, watch, rename, o.apiKey), nil
 }
 
 // send makes one request with this route's bearer. On the plan route a 401

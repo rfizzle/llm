@@ -91,9 +91,8 @@ nobody to press a key. An expired deadline cancels the request and ends it
 as a network failure, which is a class the caller's retry already waits out.
 
 A 200 whose body is no event stream, a gateway's page, a proxy's JSON or an
-empty body, is a failure on the Messages, Gemini and chat-completions
-dialects: it names the content type and how the body began, and is never read
-as an answer the model left empty.
+empty body, is a failure on every dialect: it names the content type and how
+the body began, and is never read as an answer the model left empty.
 
 A stream that ends before a tool call is finished delivers no such call, and
 a call the model finished is delivered as it wrote it. A call the stream was

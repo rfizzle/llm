@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/cache"
@@ -123,12 +124,14 @@ type responseError struct {
 // every route that sends its tools ungrouped.
 type toolNamer func(namespace, name string) string
 
-// streamResponses converts the SSE body into the caller's stream events.
-func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle.Watch, rename toolNamer) <-chan llm.StreamEvent {
+// streamResponses converts the SSE body of a response into the caller's stream
+// events, and closes it. key is the one the request was sent under, which a
+// failure quoting the reply leaves out.
+func streamResponses(resp *http.Response, classify func(error) error, watch *idle.Watch, rename toolNamer, key string) <-chan llm.StreamEvent {
 	ch := make(chan llm.StreamEvent)
 	go func() {
 		defer close(ch)
-		defer body.Close()
+		defer resp.Body.Close()
 		defer watch.Stop()
 
 		// Every line pushes the idle deadline forward, the blank separators
@@ -136,7 +139,11 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 		// watches for is silence on the wire (internal/idle). Each data line
 		// is an event of its own, a whole JSON object, so none waits on a
 		// blank line to arrive.
-		frames := sse.NewLineReader(body, watch.Alive)
+		began := &sse.Head{}
+		frames := sse.NewLineReader(io.TeeReader(resp.Body, began), watch.Alive)
+		// events counts the payloads that named a type. A reply with none was
+		// no Responses stream, whatever its status said.
+		events := 0
 
 		// Tool calls seen on item events, kept as a fallback for a stream
 		// that ends without a terminal event.
@@ -184,6 +191,9 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 			// one that does not.
 			if ev.Type == "" {
 				ev.Type = frame.Name
+			}
+			if ev.Type != "" {
+				events++
 			}
 
 			switch ev.Type {
@@ -252,6 +262,16 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 		// error: a cancelled body can read as a clean end of stream.
 		if err := watch.Err(frames.Err()); err != nil {
 			ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(err), Done: true}
+			return
+		}
+		// A reply that carried no event was not the stream it was asked for,
+		// whatever its status said: a gateway's page, a proxy's JSON and an
+		// empty body all end the loop above without an error, and reporting
+		// any of them as an empty answer would be the model saying nothing.
+		if events == 0 {
+			notStream := sse.NotAStream(resp, began, "Responses API", key)
+			notStream.RequestID = resp.Header.Get("x-request-id")
+			ch <- llm.StreamEvent{Err: classify(notStream), Done: true}
 			return
 		}
 		// The stream ended without a terminal event: finish with whatever it
