@@ -4,6 +4,92 @@ All notable changes to this module are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the module is
 versioned by tags.
 
+## [0.9.0] - 2026-12-09
+
+Every backend now speaks its provider's wire over `net/http`. The module no
+longer requires a vendor SDK: its only third-party module is
+`golang.org/x/sys`. This release changes exported constructors and several
+behaviours, so read the Changed and Removed sections before upgrading.
+
+### Added
+
+- `anthropic.Config`, `openai.Config`, `compat.Config`, `openrouter.Config`
+  and `responses.Config`. Each is taken by that package's `NewWith` (or
+  `NewChatWith`), carries the idle deadline as `StreamIdleSeconds`, and is
+  read without consulting the environment.
+- `failure.APIError.RetryAfter`. A backend fills it from the response's
+  `retry-after-ms` or `retry-after` header, and Gemini also from the error's
+  retry detail. A failure's `RetryAfter` prefers it over a wait read from the
+  message.
+- `failure.Redacted`, the marker that stands in for a credential in a
+  failure's text.
+- `make deps-check`, run by `make ci`, fails when any package links something
+  besides the standard library, this module and `golang.org/x/sys`.
+
+### Changed
+
+- **Constructors take one struct.** `anthropic.NewWith`, `compat.NewWith`,
+  `openrouter.NewWith`, `openai.NewChatWith` and `responses.NewWith` take
+  their package's `Config` instead of an SDK client or positional strings.
+  Pass the HTTP client, key, base URL, model, name and idle seconds there, and
+  drop the `SetStreamIdle` call that followed.
+- **A failure unwraps to `*failure.APIError`**, never to an SDK's error type,
+  on every backend. It carries the status, the endpoint's message and, where
+  the endpoint sent them, the code, param, request id and requested wait.
+- **Redirects are refused** on every provider request, including model
+  listing and the Decisions call. A redirect comes back as a failure with its
+  3xx status. The caller's client is copied, not changed.
+- **A request is sent once.** The Anthropic SDK retried a failed request twice
+  on its own; a transient 429, 5xx or dropped connection now reaches the
+  caller on the first failure, as a recoverable class.
+- **A credential is redacted from a failure's text.** If an endpoint's error
+  echoes the configured key, or the ChatGPT plan's bearer, the failure shows
+  `[redacted]` in its place. Only that exact credential is replaced.
+- A base URL from the provider's own variable (`ANTHROPIC_BASE_URL`,
+  `GOOGLE_GEMINI_BASE_URL`) now takes precedence over one from the config
+  file, as on the other backends. The Gemini backend now honours
+  `ResolveOpts.BaseURL` and `ConfigBaseURL`, which it used to ignore.
+- A stream is read one `data:` line at a time on the chat-completions,
+  Responses and Gemini dialects, so a chunk does not wait for a blank line.
+- Chat-completions requests send a temperature of zero when one is set, send
+  empty content as an empty string, and no longer refuse a temperature for a
+  reasoning model on the client side.
+- `compat` and `openrouter` no longer import `openai`, so importing one of
+  them no longer registers the `openai` provider.
+- A Gemini function call's arguments are passed through as the model wrote
+  them; a call with no arguments now carries `{}`.
+
+### Removed
+
+- `anthropic.NewNamed` and `compat.NewNamed`: set `Name` on the `Config`.
+- `openai.ChatMessages`, `openai.ChatTools`, `openai.StreamChat`, the
+  package-level `openai.ListModels` and `openai.NewPromptCacheTransport`. The
+  prompt-cache fields are now set on the request.
+- `failure.ErrorShape` and `failure.RegisterErrorShape`. No backend has an SDK
+  error shape to register.
+- The requirements on `github.com/anthropics/anthropic-sdk-go`,
+  `google.golang.org/genai` and `github.com/sashabaranov/go-openai`.
+
+### Fixed
+
+- A reply with status 200 that is not an event stream fails with the content
+  type it carried, on every dialect. It used to end as an empty reply with no
+  error.
+- A stream that reports an error part-way fails the turn on the
+  chat-completions and Gemini dialects, and a broken Gemini connection is no
+  longer read as a clean end.
+- A tool call the stream was cut inside is dropped instead of being returned
+  with empty arguments. A call the model finished is still delivered as
+  written, whether or not its arguments parse.
+- A Responses stream frame that is not JSON fails the turn instead of being
+  skipped.
+- Gemini: a blocked prompt is reported as a refusal instead of an empty
+  reply; thinking tokens are counted as output tokens; the configured cache
+  lifetime is sent when a cache is created; and a cache-create call that never
+  answers is abandoned at the idle deadline instead of blocking every turn on
+  the provider.
+- An Anthropic stream event may no longer accumulate data without bound.
+
 ## [0.8.1] - 2026-12-03
 
 v0.8.1 is v0.8.0 plus the v0.7.1 fix. Use v0.8.1 rather than v0.8.0.
