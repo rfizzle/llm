@@ -253,7 +253,7 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	// Every line pushes the idle deadline forward, including the blank
 	// separators and the comments this reader has no use for: what it watches
 	// for is silence on the wire (internal/idle).
-	began := &head{}
+	began := &sse.Head{}
 	body := sse.NewReader(io.TeeReader(resp.Body, began), watch.Alive)
 	for {
 		frame, ok := body.Next()
@@ -318,7 +318,9 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	// the loop above without an error, and reporting either as an empty answer
 	// would be the model saying nothing.
 	if !acc.started {
-		fail(notAStream(resp, began))
+		notStream := sse.NotAStream(resp, began, "Messages API", a.apiKey)
+		notStream.RequestID = resp.Header.Get("request-id")
+		fail(notStream)
 		return
 	}
 
