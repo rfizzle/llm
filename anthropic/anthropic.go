@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -336,7 +335,7 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	}
 
 	if acc.stopReason == "refusal" {
-		send(llm.StreamEvent{Err: a.classify(errors.New(anthropicRefusal(acc.details))), Done: true})
+		send(llm.StreamEvent{Err: a.classify(&failure.APIError{Message: anthropicRefusal(acc.details), RequestID: requestID, Class: failure.ClassDeclined}), Done: true})
 		return
 	}
 

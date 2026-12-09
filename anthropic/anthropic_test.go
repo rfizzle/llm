@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/rfizzle/llm/capability"
 	"github.com/rfizzle/llm/catalog"
 	"github.com/rfizzle/llm/effort"
+	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/llmtest"
 	"github.com/rfizzle/llm/internal/testhttp"
 )
@@ -311,6 +313,9 @@ func TestAnthropic_RefusalStopReason(t *testing.T) {
 	_, _, _, streamErr := llmtest.Drain(t, events)
 	if streamErr == nil {
 		t.Fatal("expected an error for refusal stop reason")
+	}
+	if !errors.Is(streamErr, failure.ErrDeclined) {
+		t.Errorf("the failure is the declined class: %v", streamErr)
 	}
 }
 

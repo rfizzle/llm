@@ -252,6 +252,7 @@ func streamResponses(ctx context.Context, resp *http.Response, classify func(err
 					send(llm.StreamEvent{Err: classify(&failure.APIError{
 						Message:   "request was declined by the model's safety system (content_filter)",
 						RequestID: resp.Header.Get("x-request-id"),
+						Class:     failure.ClassDeclined,
 					}), Done: true})
 					return
 				}

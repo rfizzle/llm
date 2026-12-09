@@ -75,7 +75,10 @@ Every backend's errors are classified into one closed set of failure classes,
 matched by identity, never by their text. A class says whether the failure
 is recoverable (a rate limit, an overloaded server, a network failure) and
 carries the wait the provider named, in its message, its response headers or
-its error details, if it named one. The key a request was sent with is
+its error details, if it named one. A reply the provider declined, by a
+refusal, a blocked prompt or a content filter, is a class of its own on every
+backend: it is not recoverable, and words that streamed before it are not a
+reply to continue. The key a request was sent with is
 replaced in the failure's text wherever the endpoint quoted it back, and only
 that exact key is: recognising a secret by its shape is the application's.
 

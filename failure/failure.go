@@ -75,6 +75,11 @@ const (
 	// does not serve: an input, a tool, a model. The same body is refused
 	// the same way every time; the failure names the part (Param).
 	ClassUnsupported Class = "unsupported"
+	// ClassDeclined — the provider would not give this reply: a model's
+	// refusal, a blocked prompt, a content filter. The same request is
+	// declined the same way, and words that had streamed are not a reply to
+	// continue; what changes the answer is the request.
+	ClassDeclined Class = "declined"
 )
 
 // The sentinels errors.Is matches a Failure against, one per class. Callers
@@ -94,6 +99,7 @@ var (
 	ErrUsageLimit    = errors.New(string(ClassUsageLimit))
 	ErrNotEligible   = errors.New(string(ClassNotEligible))
 	ErrUnsupported   = errors.New(string(ClassUnsupported))
+	ErrDeclined      = errors.New(string(ClassDeclined))
 )
 
 var sentinels = map[Class]error{
@@ -110,6 +116,7 @@ var sentinels = map[Class]error{
 	ClassUsageLimit:    ErrUsageLimit,
 	ClassNotEligible:   ErrNotEligible,
 	ClassUnsupported:   ErrUnsupported,
+	ClassDeclined:      ErrDeclined,
 }
 
 // maxMessage bounds the provider's own words. The detail body is bounded on

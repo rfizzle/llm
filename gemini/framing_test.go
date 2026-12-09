@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -320,8 +321,8 @@ func TestFraming_ABlockedPromptIsAFailure(t *testing.T) {
 	if msg := last.Err.Error(); !strings.Contains(msg, "declined by the model's safety system") || !strings.Contains(msg, "PROHIBITED_CONTENT") {
 		t.Errorf("the failure names what happened and why: %q", msg)
 	}
-	if _, ok := failure.As(last.Err); !ok {
-		t.Errorf("the failure is classified: %v", last.Err)
+	if !errors.Is(last.Err, failure.ErrDeclined) {
+		t.Errorf("the failure is the declined class: %v", last.Err)
 	}
 }
 

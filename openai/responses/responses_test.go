@@ -765,6 +765,9 @@ func TestResponses_AFilteredResponseIsAFailure(t *testing.T) {
 	if final.Err == nil || !strings.Contains(final.Err.Error(), "declined by the model's safety system (content_filter)") {
 		t.Fatalf("a filtered response is a failure naming the reason: %+v", final)
 	}
+	if !errors.Is(final.Err, failure.ErrDeclined) {
+		t.Errorf("the failure is the declined class: %v", final.Err)
+	}
 }
 
 // TestOpenAIResponses_ReplaysOnlyTheCurrentChain: this API's own guidance is

@@ -377,7 +377,7 @@ func (r *round) terminal() llm.StreamEvent {
 	// reply is on every other dialect, and not a finished reply with nothing
 	// in it. Words that streamed before the filter have been delivered.
 	if r.stop == llm.StopRefusal {
-		return llm.StreamEvent{Err: r.classify(&failure.APIError{Message: declined, RequestID: r.requestID}), Done: true}
+		return llm.StreamEvent{Err: r.classify(&failure.APIError{Message: declined, RequestID: r.requestID, Class: failure.ClassDeclined}), Done: true}
 	}
 	calls := r.toolCalls.calls()
 	if r.stopped && r.stop != llm.StopLength {

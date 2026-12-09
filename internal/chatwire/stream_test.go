@@ -88,8 +88,8 @@ func TestStream_AFilteredReplyIsAFailure(t *testing.T) {
 	if !last.Done || last.Err == nil || !strings.Contains(last.Err.Error(), "declined by the model's safety system (content_filter)") {
 		t.Fatalf("a filtered reply is a failure naming the reason: %+v", last)
 	}
-	if _, ok := failure.As(last.Err); !ok {
-		t.Errorf("the failure is classified: %v", last.Err)
+	if !errors.Is(last.Err, failure.ErrDeclined) {
+		t.Errorf("the failure is the declined class: %v", last.Err)
 	}
 }
 
