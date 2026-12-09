@@ -168,3 +168,35 @@ func TestLineReader_ABrokenBodyReportsWhy(t *testing.T) {
 		t.Errorf("err = %v", r.Err())
 	}
 }
+
+// An event whose data lines never stop, with no blank line to close it, ends
+// the body with an error instead of growing without bound; an event that
+// reaches the cap exactly is still delivered.
+func TestReader_AnEventOverTheCapEndsTheBodyWithAnError(t *testing.T) {
+	const capBytes = 64
+	read := func(body string) ([]Frame, error) {
+		r := NewReader(strings.NewReader(body), func() {})
+		r.maxEvent = capBytes
+		var frames []Frame
+		for {
+			f, ok := r.Next()
+			if !ok {
+				return frames, r.Err()
+			}
+			frames = append(frames, f)
+		}
+	}
+
+	frames, err := read("data: 1\n\n" + strings.Repeat("data: xxxxxxxx\n", 100))
+	if !errors.Is(err, ErrEventTooLarge) || len(frames) != 1 {
+		t.Fatalf("frames %d, err %v", len(frames), err)
+	}
+
+	frames, err = read("data: " + strings.Repeat("x", capBytes) + "\n\n")
+	if err != nil || len(frames) != 1 || len(frames[0].Data) != capBytes {
+		t.Fatalf("an event at the cap: frames %d, err %v", len(frames), err)
+	}
+	if _, err = read("data: " + strings.Repeat("x", capBytes+1) + "\n\n"); !errors.Is(err, ErrEventTooLarge) {
+		t.Fatalf("one byte over: err %v", err)
+	}
+}
