@@ -177,6 +177,12 @@ var ToolRoundChunks = []string{
 	`{"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":999,"completion_tokens":42,"total_tokens":1041,"prompt_tokens_details":{"cached_tokens":128}}}`,
 }
 
+// TextChunk is a chat-completions stream chunk carrying a token.
+func TextChunk(token string) string {
+	raw, _ := json.Marshal(token)
+	return `{"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":` + string(raw) + `}}]}`
+}
+
 // ModelsServer answers the models endpoint with body.
 func ModelsServer(t *testing.T, body string) *testhttp.Server {
 	t.Helper()

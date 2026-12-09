@@ -63,3 +63,5 @@ func TestChatRequest_WholeRequestOnAReasoningModel(t *testing.T) {
 		"tools":                 llmtest.PinWireTools(),
 	})
 }
+
+func TestChatFixes(t *testing.T) { llmtest.PinChatFixes(t, chatDialect) }

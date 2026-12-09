@@ -13,14 +13,10 @@ import (
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/llmtest"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 func newTestCompat(baseURL, model string) *Provider {
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = baseURL
-	cfg.HTTPClient = llmtest.HTTP.Client()
-	return NewWith(openai.NewClientWithConfig(cfg), model, baseURL)
+	return NewWith(Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL, Model: model})
 }
 
 func TestOpenAICompat_Name(t *testing.T) {
@@ -31,7 +27,7 @@ func TestOpenAICompat_Name(t *testing.T) {
 }
 
 func TestOpenAICompat_DefaultModel(t *testing.T) {
-	p := NewWith(openai.NewClient("fake"), "", "http://localhost:11434/v1")
+	p := NewWith(Config{})
 	if p.model != "llama3" {
 		t.Errorf("expected default model 'llama3', got %q", p.model)
 	}
@@ -98,13 +94,7 @@ func TestOpenAICompat_StreamCompletion(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		for _, tok := range tokens {
-			chunk := openai.ChatCompletionStreamResponse{
-				Choices: []openai.ChatCompletionStreamChoice{
-					{Delta: openai.ChatCompletionStreamChoiceDelta{Content: tok}},
-				},
-			}
-			data, _ := json.Marshal(chunk)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			fmt.Fprintf(w, "data: %s\n\n", llmtest.TextChunk(tok))
 			flusher.Flush()
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -135,7 +125,9 @@ func TestOpenAICompat_StreamCompletion(t *testing.T) {
 func TestOpenAICompat_StreamCompletion_ModelOverride(t *testing.T) {
 	var receivedModel string
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req openai.ChatCompletionRequest
+		var req struct {
+			Model string `json:"model"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		receivedModel = req.Model
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -256,10 +248,7 @@ func TestOpenAICompat_CeilingFieldFollowsCapabilities(t *testing.T) {
 
 func TestIdle_OpenAICompatStreamThatGoesQuietFails(t *testing.T) {
 	srv := llmtest.QuietServer(t)
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = srv.URL + "/v1"
-	cfg.HTTPClient = llmtest.HTTP.Client()
-	p := NewWith(openai.NewClientWithConfig(cfg), "llama3", cfg.BaseURL)
+	p := newTestCompat(srv.URL+"/v1", "llama3")
 	p.Deadline = idle.After(llmtest.Idle)
 
 	ch, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hello"}}, llm.CompletionOpts{})
@@ -301,7 +290,7 @@ func TestOpenAICompat_ModelWindows(t *testing.T) {
 		{"id":"llama3"}]}`)
 
 	p := newTestCompat(srv.URL+"/v1", "llama3")
-	p.httpc = llmtest.HTTP.Client()
+	p.windows = true
 	windows, err := p.ModelWindows(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -338,7 +327,7 @@ func TestOpenAICompat_ModelWindowsError(t *testing.T) {
 	defer srv.Close()
 
 	p := newTestCompat(srv.URL+"/v1", "llama3")
-	p.httpc = llmtest.HTTP.Client()
+	p.windows = true
 	if _, err := p.ModelWindows(context.Background()); err == nil {
 		t.Fatal("expected an error from an endpoint with no catalog")
 	}

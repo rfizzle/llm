@@ -95,3 +95,5 @@ func TestChatRequest_TheDocumentedShapeOfAnEmptyTurn(t *testing.T) {
 		"tools":          []any{map[string]any{"type": "function", "function": map[string]any{"name": "now"}}},
 	})
 }
+
+func TestChatFixes(t *testing.T) { llmtest.PinChatFixes(t, chatDialect) }

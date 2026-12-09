@@ -13,25 +13,25 @@ import (
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/capability"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/chatwire"
 	"github.com/rfizzle/llm/internal/idle"
-	llmopenai "github.com/rfizzle/llm/openai"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 const (
 	defaultCompatBaseURL = "http://localhost:11434/v1"
 	defaultCompatModel   = "llama3"
+	defaultCompatName    = "openai-compatible"
 )
 
 type Provider struct {
-	client *openai.Client
-	// httpc and apiKey are how the endpoint's catalog is read for the fields
-	// the client's model type drops — the context length, which only the
-	// runtime serving the weights knows. Both are empty on a provider built
-	// over a caller's own client (a gateway profile), which sends through a
-	// transport this package did not configure and declares its models'
-	// windows in the profile file anyway.
-	httpc   *http.Client
+	client chatwire.Client
+	// windows is set where the endpoint's catalog is read a second time for
+	// the fields the model list drops — the context length, which only the
+	// runtime serving the weights knows. A provider built over a caller's own
+	// client (a gateway profile) does not read it: that client sends through
+	// a transport this package did not configure, and the profile file
+	// declares its models' windows anyway.
+	windows bool
 	apiKey  string
 	model   string
 	baseURL string
@@ -41,52 +41,59 @@ type Provider struct {
 	classify func(error) error
 }
 
+// Config is everything NewWith needs. It reads nothing from the environment.
+type Config struct {
+	// HTTPClient carries the traffic; nil is a plain http.Client. It is
+	// copied so that it never follows a redirect, and left as it was.
+	HTTPClient *http.Client
+	// APIKey is sent as a bearer token; empty sends no Authorization header,
+	// which is a local runtime or a profile route that authenticates by its
+	// transport.
+	APIKey string
+	// BaseURL is where the endpoint is served; empty is a local Ollama's.
+	BaseURL string
+	// Model is the one a request names when its options name none; empty is
+	// the backend's default.
+	Model string
+	// Name is what the provider's failures are attributed to; empty is
+	// "openai-compatible". A gateway profile names itself, so its failures
+	// say which gateway.
+	Name string
+	// StreamIdleSeconds is the idle deadline as the settings spell it
+	// (internal/idle).
+	StreamIdleSeconds int
+}
+
+// New resolves the address, the model and the key from what the caller passed,
+// then the app's variables, then the config file. No key is required: a local
+// runtime takes none.
 func New(opts llm.ResolveOpts) (*Provider, error) {
-	baseURL := cmp.Or(opts.BaseURL, os.Getenv(llm.CurrentApp().BaseURLVar()), opts.ConfigBaseURL, defaultCompatBaseURL)
-	model := cmp.Or(opts.Model, defaultCompatModel)
-	key := cmp.Or(opts.APIKey, os.Getenv(llm.CurrentApp().APIKeyVar()), opts.ConfigAPIKey)
+	p := NewWith(Config{
+		HTTPClient:        opts.HTTPClient,
+		APIKey:            cmp.Or(opts.APIKey, os.Getenv(llm.CurrentApp().APIKeyVar()), opts.ConfigAPIKey),
+		BaseURL:           cmp.Or(opts.BaseURL, os.Getenv(llm.CurrentApp().BaseURLVar()), opts.ConfigBaseURL),
+		Model:             opts.Model,
+		Name:              cmp.Or(opts.Name, opts.ConfigName),
+		StreamIdleSeconds: opts.StreamIdleSeconds,
+	})
+	p.windows = true
+	return p, nil
+}
 
-	name := cmp.Or(opts.Name, opts.ConfigName, "openai-compatible")
-
-	cfg := openai.DefaultConfig(key)
-	cfg.BaseURL = baseURL
-	httpc := http.DefaultClient
-	if opts.HTTPClient != nil {
-		cfg.HTTPClient = opts.HTTPClient
-		httpc = opts.HTTPClient
-	}
+// NewWith builds a provider from a Config, for gateway profiles
+// (internal/profile) that supply their own base URL, auth and HTTP transport.
+func NewWith(cfg Config) *Provider {
+	baseURL := cmp.Or(cfg.BaseURL, defaultCompatBaseURL)
+	name := cmp.Or(cfg.Name, defaultCompatName)
 	return &Provider{
-		client:   openai.NewClientWithConfig(cfg),
-		httpc:    httpc,
-		apiKey:   key,
-		model:    model,
+		client:   chatwire.NewClient(cfg.HTTPClient, baseURL, cfg.APIKey),
+		apiKey:   cfg.APIKey,
+		model:    cmp.Or(cfg.Model, defaultCompatModel),
 		baseURL:  baseURL,
 		name:     name,
-		Deadline: idle.Of(opts.StreamIdleSeconds),
-		classify: failure.NewClassifier(name, llm.CurrentApp().APIKeyVar(), key),
-	}, nil
-}
-
-func NewWith(client *openai.Client, model, baseURL string) *Provider {
-	if model == "" {
-		model = defaultCompatModel
+		Deadline: idle.Of(cfg.StreamIdleSeconds),
+		classify: failure.NewClassifier(name, llm.CurrentApp().APIKeyVar(), cfg.APIKey),
 	}
-	return &Provider{client: client, model: model, baseURL: baseURL, name: "openai-compatible", classify: failure.NewClassifier("openai-compatible", llm.CurrentApp().APIKeyVar(), "")}
-}
-
-// NewNamed builds a compat provider over an already-configured
-// client under a caller-chosen name, for gateway profiles
-// (internal/profile) that supply their own transport.
-func NewNamed(client *openai.Client, model, baseURL, name string) *Provider {
-	p := NewWith(client, model, baseURL)
-	if name != "" {
-		// The classifier is rebound too: a failure behind a gateway has to
-		// say which gateway, and the profile's name is the only
-		// place that is known.
-		p.name = name
-		p.classify = failure.NewClassifier(name, llm.CurrentApp().APIKeyVar(), "")
-	}
-	return p
 }
 
 func (o *Provider) Name() string { return o.name }
@@ -95,7 +102,7 @@ func (o *Provider) Name() string { return o.name }
 // This is the only way to know an openai-compatible endpoint's catalog, so
 // the /model picker leans on it rather than on a curated list.
 func (o *Provider) ListModels(ctx context.Context) ([]string, error) {
-	names, err := llmopenai.ListModels(ctx, o.client)
+	names, err := o.client.Models(ctx)
 	if err != nil {
 		return nil, o.classify(err)
 	}
@@ -141,24 +148,23 @@ func (m endpointModel) window() int64 {
 // — GET {base_url}/models, the request the catalog already comes from — and
 // returns the models that answered, keyed by lower-cased id.
 //
-// The response is read here rather than through the client because the
-// client's model type keeps the five standard fields and drops the one this
-// is for. Nothing is classified or logged: this is a background probe against
+// The response is read here rather than with the model list because that
+// keeps the id and drops the field this is for. Nothing is classified or logged: this is a background probe against
 // an endpoint that may not serve a catalog at all, and a 404 nobody asked for
 // is not a failure worth a line in the diagnostic log. The endpoint's real
 // problems reach the user through the /model picker's own query.
 func (o *Provider) ModelWindows(ctx context.Context) (map[string]int64, error) {
-	if o.httpc == nil {
+	if !o.windows {
 		return nil, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(o.baseURL, "/")+"/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.client.BaseURL+"/models", nil)
 	if err != nil {
 		return nil, err
 	}
 	if o.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+o.apiKey)
 	}
-	resp, err := o.httpc.Do(req)
+	resp, err := o.client.HTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -192,17 +198,7 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		model = opts.Model
 	}
 
-	req := openai.ChatCompletionRequest{
-		Model:    model,
-		Messages: llmopenai.ChatMessages(messages),
-		Stream:   true,
-		StreamOptions: &openai.StreamOptions{
-			IncludeUsage: true,
-		},
-	}
-	if opts.Temperature != nil {
-		req.Temperature = float32(*opts.Temperature)
-	}
+	req := chatwire.NewRequest(model, messages, opts)
 	// An openai-compatible endpoint hosts whatever it hosts, so what is
 	// known about the model is the only judge of the two fields below; the
 	// table answers where it has an entry and the family floor where it
@@ -232,22 +228,24 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		}
 	}
 	if len(opts.Tools) > 0 {
-		req.Tools = llmopenai.ChatTools(opts.Tools)
+		req.Tools = chatwire.Tools(opts.Tools)
 		if opts.ToolChoice != "" {
 			req.ToolChoice = opts.ToolChoice
 		}
 	}
 
 	// The stream and the request that opens it both run under the idle
-	// deadline (internal/idle).
+	// deadline (internal/idle). The send is made here, and not on the
+	// stream's goroutine, so a request the endpoint refused is the error this
+	// returns.
 	ctx, watch := o.Guard(ctx)
-	stream, err := o.client.CreateChatCompletionStream(ctx, req)
+	resp, err := o.client.Open(ctx, req)
 	if err != nil {
 		defer watch.Stop()
 		return nil, o.classify(watch.Err(err))
 	}
 
-	return llmopenai.StreamChat(stream, o.classify, watch), nil
+	return chatwire.Stream(resp, o.classify, watch, o.apiKey), nil
 }
 
 func init() {

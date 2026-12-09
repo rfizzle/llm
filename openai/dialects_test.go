@@ -317,10 +317,7 @@ func newChat(baseURL string, model string) *llmopenai.Chat {
 }
 
 func newCompat(baseURL, model string) *compat.Provider {
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = baseURL
-	cfg.HTTPClient = llmtest.HTTP.Client()
-	return compat.NewWith(openai.NewClientWithConfig(cfg), model, baseURL)
+	return compat.NewWith(compat.Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL, Model: model})
 }
 
 // dialectOpenRouter goes out through the cache-mark transport as the
