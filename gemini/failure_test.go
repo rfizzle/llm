@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/failure"
@@ -121,5 +122,104 @@ func TestFailure_ABodyThatIsNotJSONKeepsItsStatus(t *testing.T) {
 	}
 	if !strings.Contains(f.Message, "Bad Gateway") {
 		t.Errorf("message = %q, want the page's own words", f.Message)
+	}
+}
+
+// What the API says about the request, and what it asked of the caller, ride
+// the failure.
+func TestFailure_CarriesWhatTheResponseSaid(t *testing.T) {
+	f, _ := refusal(t, 429, map[string]string{"Retry-After": "30"},
+		`{"error":{"code":429,"message":"slow down","status":"RESOURCE_EXHAUSTED"}}`)
+	if f.Code != "RESOURCE_EXHAUSTED" {
+		t.Errorf("code = %q", f.Code)
+	}
+	if f.RetryAfter != 30*time.Second {
+		t.Errorf("RetryAfter = %v, want the header's 30s", f.RetryAfter)
+	}
+	if f.Status != 429 || f.Message != "slow down" {
+		t.Errorf("status %d, message %q", f.Status, f.Message)
+	}
+}
+
+// The status stands in for a message the body did not carry, and the status
+// line for a body that carried nothing.
+func TestFailure_WhatStandsInForAMissingMessage(t *testing.T) {
+	f, _ := refusal(t, 503, nil, `{"error":{"status":"UNAVAILABLE"}}`)
+	if f.Message != "UNAVAILABLE" {
+		t.Errorf("message = %q", f.Message)
+	}
+	f, _ = refusal(t, 503, nil, "")
+	if f.Message != "HTTP 503" || f.Class != failure.ClassOverloaded {
+		t.Errorf("an empty body: class %q, message %q", f.Class, f.Message)
+	}
+}
+
+// A refusal's body is read to a bound, so a gateway that answers with a body
+// that never ends cannot hold the turn or fill memory.
+func TestHTTPError_ReadsAtMostTheBound(t *testing.T) {
+	var read int
+	body := readerFunc(func(p []byte) (int, error) {
+		read += len(p)
+		for i := range p {
+			p[i] = 'x'
+		}
+		return len(p), nil
+	})
+	resp := &http.Response{StatusCode: 500, Header: http.Header{}, Body: io.NopCloser(body)}
+	err := httpError(resp)
+	if read > maxErrorBody+4096 {
+		t.Errorf("read %d bytes of a body that never ends, want about %d", read, maxErrorBody)
+	}
+	if err.Status != 500 || err.Message == "" {
+		t.Errorf("refusal = %+v", err)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestRetryAfter_ReadsTheHeader(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+		want   time.Duration
+	}{
+		{"seconds", map[string]string{"retry-after": "7"}, 7 * time.Second},
+		{"an HTTP date", map[string]string{"retry-after": now.Add(90 * time.Second).Format(http.TimeFormat)}, 90 * time.Second},
+		{"a date already past", map[string]string{"retry-after": now.Add(-time.Minute).Format(http.TimeFormat)}, 0},
+		{"negative", map[string]string{"retry-after": "-5"}, 0},
+		{"not a number", map[string]string{"retry-after": "soon"}, 0},
+		{"too large to hold", map[string]string{"retry-after": "9999999999999999999"}, 0},
+		{"none", nil, 0},
+	} {
+		h := http.Header{}
+		for k, v := range tc.header {
+			h.Set(k, v)
+		}
+		if got := retryAfter(h, now); got != tc.want {
+			t.Errorf("%s: retryAfter = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A request that never reached the API fails as the network, and the failure
+// does not carry the key.
+func TestFailure_ATransportErrorIsTheNetworkAndHoldsNoKey(t *testing.T) {
+	p, err := New(llm.ResolveOpts{APIKey: "sekret-key-1234", BaseURL: "http://nowhere.invalid", HTTPClient: llmtest.HTTP.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, streamErr := llmtest.Drain(t, events)
+	if streamErr == nil || strings.Contains(streamErr.Error(), "sekret-key-1234") {
+		t.Fatalf("err = %v", streamErr)
+	}
+	if f, ok := failure.As(streamErr); !ok || f.Class != failure.ClassNetwork {
+		t.Errorf("failure = %v", f)
 	}
 }

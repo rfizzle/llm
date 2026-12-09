@@ -8,7 +8,9 @@ import (
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/cache"
+	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/llmtest"
+	"github.com/rfizzle/llm/internal/testhttp"
 )
 
 // rawStream runs one turn against an origin that writes body as it is, and
@@ -177,17 +179,113 @@ func TestFraming_TheCeilingIsNamed(t *testing.T) {
 	}
 }
 
-// An event the body ended in the middle of, with no closing blank line, is
-// delivered: the vendor's reader hands over the last token at the end of the
-// body.
-func TestFraming_ATailWithNoClosingBlankLine(t *testing.T) {
+// An event the body ended in the middle of, with no closing blank line, is not
+// delivered: the format says a blank line dispatches an event, and a call read
+// from half an event is a call that may be half written. What arrived whole
+// before it is kept.
+func TestFraming_ATailWithNoClosingBlankLineIsDropped(t *testing.T) {
 	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[{"text":"a"}]}}]}`+"\n\n"+
 		`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a"}}}]},"finishReason":"STOP"}]}`)
 	last := events[len(events)-1]
 	if !last.Done || last.Err != nil {
 		t.Fatalf("last %+v", last)
 	}
-	if len(last.ToolCalls) != 1 {
-		t.Errorf("calls = %+v, want the call in the tail", last.ToolCalls)
+	if len(last.ToolCalls) != 0 {
+		t.Errorf("calls = %+v, want none from an event that was never closed", last.ToolCalls)
+	}
+	if textOf(events) != "a" {
+		t.Errorf("text = %q", textOf(events))
+	}
+}
+
+// Arguments are carried as the model wrote them: a number past what a float
+// holds keeps its digits, and a call with no arguments, or a null, has an
+// empty object, which is what a reader of them is owed.
+func TestFraming_ArgumentsAreKeptAsWritten(t *testing.T) {
+	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[`+
+		`{"functionCall":{"name":"a","args":{"n":9007199254740993,"s":"x"}}},`+
+		`{"functionCall":{"name":"b"}},`+
+		`{"functionCall":{"name":"c","args":null}}`+
+		`]},"finishReason":"STOP"}]}`+"\n\n")
+	last := events[len(events)-1]
+	if len(last.ToolCalls) != 3 {
+		t.Fatalf("calls = %+v", last.ToolCalls)
+	}
+	want := []string{`{"n":9007199254740993,"s":"x"}`, `{}`, `{}`}
+	for i, call := range last.ToolCalls {
+		if call.Arguments != want[i] {
+			t.Errorf("call %d arguments = %q, want %q", i, call.Arguments, want[i])
+		}
+	}
+}
+
+// A signature comes back out of the reply as the text it arrived as, whether it
+// was on a thought or on a call, so that the next request can put it where it
+// belongs.
+func TestFraming_SignaturesComeBackAsTheyArrived(t *testing.T) {
+	events := rawStream(t, `data: {"candidates":[{"content":{"parts":[`+
+		`{"text":"plan","thought":true,"thoughtSignature":"++//aGk="},`+
+		`{"functionCall":{"name":"a","args":{}},"thoughtSignature":"/+8="}`+
+		`]},"finishReason":"STOP"}]}`+"\n\n")
+	last := events[len(events)-1]
+	if len(last.Reasoning) != 1 || last.Reasoning[0].Signature != "++//aGk=" {
+		t.Errorf("reasoning = %+v", last.Reasoning)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].Signature != "/+8=" {
+		t.Errorf("calls = %+v", last.ToolCalls)
+	}
+}
+
+// A comment is a gateway holding a quiet stream open, and reaches the caller
+// as an event that carries nothing.
+func TestFraming_ACommentIsAKeepalive(t *testing.T) {
+	events := rawStream(t, ": hold\n\n"+`data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`+"\n\n")
+	var alive int
+	for _, ev := range events {
+		if ev.Keepalive {
+			alive++
+		}
+	}
+	last := events[len(events)-1]
+	if alive != 1 || textOf(events) != "ok" || last.Err != nil {
+		t.Errorf("keepalives %d, text %q, last %+v", alive, textOf(events), last)
+	}
+}
+
+// A chunk that is not JSON ends the turn as a reply that was not the shape
+// promised, and the calls finished before it travel with the failure.
+func TestFraming_AChunkThatIsNotJSONEndsTheTurn(t *testing.T) {
+	events := rawStream(t,
+		`data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"c1","name":"read_file","args":{"path":"a"}}}]}}]}`+"\n\n"+
+			"data: {not json\n\n")
+	last := events[len(events)-1]
+	if !last.Done || last.Err == nil {
+		t.Fatalf("the turn should end in a failure: %+v", last)
+	}
+	f, ok := failure.As(last.Err)
+	if !ok || f.Class != failure.ClassMalformed {
+		t.Fatalf("failure = %v, want the malformed class", last.Err)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].ID != "c1" {
+		t.Errorf("the finished call should ride the failure, got %+v", last.ToolCalls)
+	}
+}
+
+// A body that breaks is a failed turn and not a short answer.
+func TestFraming_ABrokenBodyFailsTheTurn(t *testing.T) {
+	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"candidates":[{"content":{"parts":[{"text":"half"}]}}]}`+"\n\n")
+		testhttp.Abort(w)
+	}))
+	defer srv.Close()
+	events, err := newTestProvider(t, srv.URL).StreamCompletion(context.Background(),
+		[]llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, _, streamErr := llmtest.Drain(t, events)
+	if text != "half" || streamErr == nil {
+		t.Errorf("text %q, err %v: a body that ended short of its length is a failure", text, streamErr)
 	}
 }

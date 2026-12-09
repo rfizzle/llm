@@ -23,7 +23,7 @@ func TestNew_UsesTheGivenHTTPClient(t *testing.T) {
 		for range ch {
 		}
 	}
-	if hosts := rec.Hosts(); len(hosts) == 0 {
-		t.Fatalf("the given client carried %v, want at least one request (the SDK picks its own host)", hosts)
+	if hosts := rec.Hosts(); len(hosts) == 0 || hosts[0] != "given.test" {
+		t.Fatalf("the given client carried %v, want a request to given.test", hosts)
 	}
 }

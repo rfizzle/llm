@@ -165,6 +165,16 @@ func TestRequest_HeadersAndTheKey(t *testing.T) {
 	if v := got.header.Get("Authorization"); v != "" {
 		t.Errorf("the key belongs in x-goog-api-key, got Authorization %q", v)
 	}
+	// The vendor's SDK announced itself under its own name. This backend is not
+	// that SDK and does not claim to be.
+	for _, name := range []string{"X-Goog-Api-Client", "X-Server-Timeout"} {
+		if v := got.header.Get(name); v != "" {
+			t.Errorf("%s = %q, want none", name, v)
+		}
+	}
+	if v := got.header.Get("User-Agent"); strings.Contains(v, "genai") {
+		t.Errorf("User-Agent = %q", v)
+	}
 	if strings.Contains(got.url, "test-key") || strings.Contains(strings.ToLower(got.rawQuery), "key=") {
 		t.Errorf("the key is in the URL: %s", got.url)
 	}
@@ -261,13 +271,20 @@ func TestRequest_EmptyUserTextGoesAsEmptyPart(t *testing.T) {
 	}
 }
 
-// What a replayed function call carries as its arguments.
+// What a replayed function call carries as its arguments: the object the model
+// wrote, as written, and an empty one for anything that is not an object, so a
+// history the caller built by hand cannot make the request fail to be written.
 func TestRequest_FunctionCallArgs(t *testing.T) {
 	got := captureRequest(t, func(base string) *Provider { return newTestProvider(t, base) }, []llm.Message{
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
 			{ID: "a", Name: "obj", Arguments: `{"n":1,"s":"x"}`},
 			{ID: "b", Name: "empty", Arguments: ``},
 			{ID: "c", Name: "broken", Arguments: `not json`},
+			{ID: "d", Name: "array", Arguments: `[1]`},
+			{ID: "e", Name: "null", Arguments: `null`},
+			{ID: "f", Name: "scalar", Arguments: `7`},
+			{ID: "g", Name: "cut", Arguments: `{"a":`},
+			{ID: "h", Name: "big", Arguments: `{"n":9007199254740993}`},
 		}},
 	}, llm.CompletionOpts{})
 
@@ -278,8 +295,36 @@ func TestRequest_FunctionCallArgs(t *testing.T) {
 		fc, _ := p.(map[string]any)["functionCall"].(map[string]any)
 		args = append(args, fc["args"])
 	}
-	want := []any{map[string]any{"n": float64(1), "s": "x"}, nil, nil}
+	empty := map[string]any{}
+	want := []any{map[string]any{"n": float64(1), "s": "x"}, empty, empty, empty, empty, empty, empty, map[string]any{"n": float64(9007199254740993)}}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("args = %v, want %v", args, want)
+	}
+}
+
+// The model goes into a URL path, so a name that is not one is refused as a
+// failed turn and nothing is sent.
+func TestRequest_AModelThatIsNotANameIsRefused(t *testing.T) {
+	for _, model := range []string{"gemini?alt=json", "gemini&x=1", "../other", "a..b", "a#b", "a b", "a\nb", "gemini:generate"} {
+		t.Run(model, func(t *testing.T) {
+			var hits int
+			srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, minimalChunk)
+			}))
+			defer srv.Close()
+			events, err := newTestProvider(t, srv.URL).StreamCompletion(context.Background(),
+				[]llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{Model: model})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, streamErr := llmtest.Drain(t, events); streamErr == nil {
+				t.Error("a model that is not a name should fail the turn")
+			}
+			if hits != 0 {
+				t.Errorf("the origin was asked %d times", hits)
+			}
+		})
 	}
 }

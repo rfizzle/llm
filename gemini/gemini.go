@@ -1,12 +1,15 @@
 package gemini
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -21,7 +24,7 @@ import (
 	llmeffort "github.com/rfizzle/llm/effort"
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/idle"
-	"google.golang.org/genai"
+	"github.com/rfizzle/llm/internal/sse"
 )
 
 const defaultGeminiModel = "gemini-2.5-flash"
@@ -31,57 +34,46 @@ const defaultGeminiModel = "gemini-2.5-flash"
 // likely to be on.
 const cheapGeminiModel = "gemini-3.7-flash"
 
+// defaultGeminiBaseURL is where the Gemini API is served.
+const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
+
+// apiVersion is the revision of the API this backend's request and stream
+// shapes are written against. It is the first segment of every path.
+const apiVersion = "v1beta"
+
 type Provider struct {
-	client *genai.Client
-	model  string
-	cache  *geminiContextCache
+	client  *http.Client
+	apiKey  string
+	baseURL string
+	model   string
+	cache   *geminiContextCache
 	// Deadline ends a turn whose stream stops writing (internal/idle).
 	idle.Deadline
 	classify func(error) error
 }
 
+// New resolves the key and the address the way the other backends do: what the
+// caller passed, then the app's variables, then the vendor's own, then the
+// config file.
 func New(opts llm.ResolveOpts) (*Provider, error) {
 	key := cmp.Or(opts.APIKey, os.Getenv(llm.CurrentApp().APIKeyVar()), os.Getenv("GEMINI_API_KEY"), opts.ConfigAPIKey)
 	if key == "" {
 		return nil, fmt.Errorf("%s is not set", llm.CurrentApp().KeyVars("GEMINI_API_KEY"))
 	}
 
-	model := cmp.Or(opts.Model, defaultGeminiModel)
-
-	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
-		APIKey:     key,
-		Backend:    genai.BackendGeminiAPI,
-		HTTPClient: opts.HTTPClient,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create Gemini client: %w", err)
-	}
-
-	return &Provider{
-		client:   client,
-		model:    model,
-		cache:    newGeminiContextCache(cacheTTLDuration(cache.TTLOrDefault(opts.CacheTTL)), client.Caches.Create),
+	p := &Provider{
+		client:   cmp.Or(opts.HTTPClient, &http.Client{}),
+		apiKey:   key,
+		baseURL:  strings.TrimRight(cmp.Or(opts.BaseURL, os.Getenv("GOOGLE_GEMINI_BASE_URL"), opts.ConfigBaseURL, defaultGeminiBaseURL), "/"),
+		model:    cmp.Or(opts.Model, defaultGeminiModel),
 		Deadline: idle.Of(opts.StreamIdleSeconds),
 		classify: failure.NewClassifier("gemini", llm.CurrentApp().KeyVars("GEMINI_API_KEY"), key),
-	}, nil
+	}
+	p.cache = newGeminiContextCache(cacheTTLDuration(cache.TTLOrDefault(opts.CacheTTL)), p.createCache)
+	return p, nil
 }
 
 func (g *Provider) Name() string { return "gemini" }
-
-// geminiUsage is a chunk's usage in Usage's terms. The cached count is left
-// out of the response when it is zero, so only a read says the field was
-// there.
-func geminiUsage(u *genai.GenerateContentResponseUsageMetadata) *llm.Usage {
-	usage := &llm.Usage{
-		PromptTokens:     int(u.PromptTokenCount),
-		CompletionTokens: int(u.CandidatesTokenCount),
-		CachedTokens:     int(u.CachedContentTokenCount),
-	}
-	if usage.CachedTokens > 0 {
-		usage.Reports = cache.FieldCachedContent
-	}
-	return usage
-}
 
 func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message, opts llm.CompletionOpts) (<-chan llm.StreamEvent, error) {
 	model := g.model
@@ -91,23 +83,24 @@ func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 
 	contents, systemInstruction := toGeminiContents(messages)
 
-	config := &genai.GenerateContentConfig{
+	req := &generateRequest{
+		Contents:          contents,
 		SystemInstruction: systemInstruction,
 	}
 	if opts.Temperature != nil {
 		t := float32(*opts.Temperature)
-		config.Temperature = &t
+		req.GenerationConfig.Temperature = &t
 	}
 	if opts.MaxTokens > 0 {
-		config.MaxOutputTokens = int32(opts.MaxTokens)
+		req.GenerationConfig.MaxOutputTokens = opts.MaxTokens
 	}
-	config.ThinkingConfig = geminiThinkingConfig(opts.Effort, model)
-	applyGeminiRequestShape(config, opts, model)
+	req.GenerationConfig.ThinkingConfig = geminiThinkingConfig(opts.Effort, model)
+	applyGeminiRequestShape(req, opts, model)
 	if g.cache != nil {
 		// Gemini's explicit cache holds the invariant head apart from the
 		// growing conversation. Once it is named on the request, repeating
 		// any of those fields is invalid rather than redundant.
-		g.cache.apply(ctx, model, config)
+		g.cache.apply(ctx, model, req)
 	}
 
 	// The stream runs under its own idle deadline, so a gateway that
@@ -119,102 +112,135 @@ func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 	go func() {
 		defer close(ch)
 		defer watch.Stop()
-		var toolCalls []llm.ToolCall
-		var reasoning []llm.ReasoningBlock
-		var usage *llm.Usage
-		var stop llm.StopReason
-		for resp, err := range g.client.Models.GenerateContentStream(ctx, model, contents, config) {
-			watch.Alive()
-			if err != nil {
-				// The function calls already delivered travel with the
-				// failure, so a dropped stream can be continued.
-				ch <- llm.StreamEvent{
-					ToolCalls: llm.CompletedToolCalls(toolCalls),
-					Reasoning: reasoning,
-					Err:       g.classify(watch.Err(err)),
-					Done:      true,
-				}
-				return
-			}
-			if resp == nil {
-				continue
-			}
-			if resp.UsageMetadata != nil {
-				usage = geminiUsage(resp.UsageMetadata)
-			}
-			if len(resp.Candidates) > 0 {
-				candidate := resp.Candidates[0]
-				// The reason rides the candidate and is empty until the last
-				// chunk of it, so the latest non-empty one is the answer.
-				if candidate.FinishReason != "" {
-					stop = geminiStop(candidate.FinishReason)
-				}
-				if candidate.Content != nil {
-					for _, part := range candidate.Content.Parts {
-						switch {
-						case part.FunctionCall != nil:
-							args, _ := json.Marshal(part.FunctionCall.Args)
-							call := llm.ToolCall{
-								// The Gemini API leaves functionCall.id
-								// empty, and a call with no id is
-								// one a dropped stream discards (llm's partial.go)
-								// and no tool result can be paired with. The
-								// id is ours to invent, so we invent one.
-								ID:        cmp.Or(part.FunctionCall.ID, nextGeminiCallID()),
-								Name:      part.FunctionCall.Name,
-								Arguments: string(args),
-								Signature: encodeSignature(part.ThoughtSignature),
-							}
-							toolCalls = append(toolCalls, call)
-							// This dialect never sends a call in pieces: the
-							// whole functionCall part arrives at once, so
-							// the fragment is the arguments entire. It is
-							// reported anyway, and in the order the parts
-							// came in, so a surface reading fragments sees
-							// the same progress here as anywhere else —
-							// arriving in one step rather than in a hundred.
-							ch <- llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: call.ID, Arguments: call.Arguments}}
-						case part.Thought:
-							// Thinking is not the answer: it goes back on
-							// the next request as a thought part, and it
-							// travels on its own channel rather than as a
-							// token, which would have printed the model's
-							// thinking as its reply.
-							reasoning = appendThought(reasoning, part.Text, part.ThoughtSignature)
-							if part.Text != "" {
-								ch <- llm.StreamEvent{Thinking: part.Text}
-							}
-						case part.Text != "":
-							ch <- llm.StreamEvent{Token: part.Text}
-						}
-					}
-				}
-			}
-		}
-		// A cancelled iterator can end without yielding an error, so the
-		// deadline is asked before the round is called finished.
-		if err := watch.Err(nil); err != nil {
-			ch <- llm.StreamEvent{
-				ToolCalls: llm.CompletedToolCalls(toolCalls),
-				Reasoning: reasoning,
-				Err:       g.classify(err),
-				Done:      true,
-			}
-			return
-		}
-		if stop == llm.StopLength {
-			// A call the ceiling landed inside of is dropped, the same as on
-			// every other dialect. This one delivers a call whole or not at
-			// all, so what a truncated round loses here is the part the API
-			// never sent rather than half a JSON object — the filter is the
-			// same one anyway, because "what survives a cut reply" must not
-			// have four answers.
-			toolCalls = llm.CompletedToolCalls(toolCalls)
-		}
-		ch <- llm.StreamEvent{ToolCalls: toolCalls, Reasoning: reasoning, Usage: usage, Stop: llm.StopForCalls(stop, toolCalls), Done: true}
+		g.stream(ctx, watch, model, req, ch)
 	}()
 
 	return ch, nil
+}
+
+// stream sends one request and turns the reply into events on ch, ending in
+// exactly one with Done set. A failure at any point, the request's own
+// included, arrives that way and not as an error from StreamCompletion.
+func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, req *generateRequest, ch chan<- llm.StreamEvent) {
+	acc := &accumulator{}
+	fail := func(err error) {
+		// The function calls already delivered travel with the failure, so a
+		// dropped stream can be continued.
+		ch <- llm.StreamEvent{
+			ToolCalls: llm.CompletedToolCalls(acc.calls),
+			Reasoning: acc.reasoning,
+			Err:       g.classify(watch.Err(err)),
+			Done:      true,
+		}
+	}
+
+	resp, err := g.send(ctx, model, req)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fail(httpError(resp))
+		return
+	}
+
+	// Every line pushes the idle deadline forward, including the blank
+	// separators and the comments this reader has no use for: what it watches
+	// for is silence on the wire (internal/idle).
+	body := sse.NewReader(resp.Body, watch.Alive)
+	for {
+		frame, ok := body.Next()
+		if !ok {
+			break
+		}
+		// A gateway holds a quiet stream open with a comment, and each
+		// reaches the caller as an event that carries nothing
+		// (StreamEvent.Keepalive).
+		if frame.Comment {
+			ch <- llm.StreamEvent{Keepalive: true}
+			continue
+		}
+		if len(frame.Data) == 0 {
+			continue
+		}
+		var c chunk
+		if err := json.Unmarshal(frame.Data, &c); err != nil {
+			fail(fmt.Errorf("reading a stream chunk: %w", err))
+			return
+		}
+		for _, ev := range acc.apply(&c) {
+			ch <- ev
+		}
+	}
+
+	// A cancelled stream can end without an error of its own, so the
+	// deadline is asked before the round is called finished.
+	if err := watch.Err(body.Err()); err != nil {
+		fail(err)
+		return
+	}
+
+	calls := acc.calls
+	if acc.stop == llm.StopLength {
+		// A call the ceiling landed inside of is dropped, the same as on
+		// every other dialect. This one delivers a call whole or not at all,
+		// so what a truncated round loses here is the part the API never sent
+		// rather than half a JSON object — the filter is the same one anyway,
+		// because "what survives a cut reply" must not have four answers.
+		calls = llm.CompletedToolCalls(calls)
+	}
+	ch <- llm.StreamEvent{ToolCalls: calls, Reasoning: acc.reasoning, Usage: acc.usage, Stop: llm.StopForCalls(acc.stop, calls), Done: true}
+}
+
+// send posts the request and returns the response, whatever its status.
+func (g *Provider) send(ctx context.Context, model string, req *generateRequest) (*http.Response, error) {
+	name, err := modelName(model)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	return g.post(ctx, g.baseURL+"/"+apiVersion+"/"+name+":streamGenerateContent?alt=sse", body, true)
+}
+
+// post sends a JSON body to a URL under the key. The key travels in a header
+// and never in the address, which ends up in the text of every error that
+// quotes it.
+func (g *Provider) post(ctx context.Context, url string, body []byte, stream bool) (*http.Response, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if stream {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
+	httpReq.Header.Set("x-goog-api-key", g.apiKey)
+	return g.client.Do(httpReq)
+}
+
+// modelName is the model as the API addresses it, which is under models/
+// unless the name already says where it lives. The name goes into a URL path,
+// so one with anything in it that is not a name — a query, a fragment, a way
+// out of the path, a space — is refused rather than sent somewhere else.
+func modelName(model string) (string, error) {
+	if model == "" || strings.Contains(model, "..") {
+		return "", fmt.Errorf("invalid model name %q", model)
+	}
+	for _, r := range model {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.', r == '/':
+		default:
+			return "", fmt.Errorf("invalid model name %q", model)
+		}
+	}
+	if strings.HasPrefix(model, "models/") || strings.HasPrefix(model, "tunedModels/") {
+		return model, nil
+	}
+	return "models/" + model, nil
 }
 
 // Gemini charges to create and retain explicit cached content. A small
@@ -222,7 +248,7 @@ func (g *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 // tool catalogue comfortably clear this floor and are reused on every round.
 const minGeminiCachedTokens = 4096
 
-type geminiCacheCreate func(context.Context, string, *genai.CreateCachedContentConfig) (*genai.CachedContent, error)
+type geminiCacheCreate func(context.Context, string, *cacheHead) (*cachedContent, error)
 
 type geminiContextCache struct {
 	mu      sync.Mutex
@@ -253,11 +279,41 @@ func cacheTTLDuration(ttl cache.TTL) time.Duration {
 	return time.Hour
 }
 
+// createCache makes a cached content of a request's head. Any answer but a 200
+// that names one is an error, and the caller leaves the request as it is.
+func (g *Provider) createCache(ctx context.Context, model string, head *cacheHead) (*cachedContent, error) {
+	name, err := modelName(model)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(createCacheRequest{Model: name, cacheHead: *head})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := g.post(ctx, g.baseURL+"/"+apiVersion+"/cachedContents", body, false)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("creating the cache: HTTP %d", resp.StatusCode)
+	}
+	var cached cachedContent
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return nil, err
+	}
+	return &cached, nil
+}
+
 // apply replaces the reusable request head with its cached-content name. A
-// cache error deliberately leaves config alone: context caching is a saving,
-// never a reason a generation cannot run.
-func (c *geminiContextCache) apply(ctx context.Context, model string, config *genai.GenerateContentConfig) {
-	head, key, ok := geminiCacheHead(model, config)
+// cache error deliberately leaves the request alone: context caching is a
+// saving, never a reason a generation cannot run.
+func (c *geminiContextCache) apply(ctx context.Context, model string, req *generateRequest) {
+	head, key, ok := geminiCacheHead(model, req)
 	if !ok || c == nil || c.create == nil {
 		return
 	}
@@ -265,8 +321,8 @@ func (c *geminiContextCache) apply(ctx context.Context, model string, config *ge
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry, ok := c.entries[key]; ok && c.now().Before(entry.expires) {
-		config.CachedContent = entry.name
-		clearGeminiCacheHead(config)
+		req.CachedContent = entry.name
+		clearGeminiCacheHead(req)
 		return
 	}
 
@@ -279,18 +335,18 @@ func (c *geminiContextCache) apply(ctx context.Context, model string, config *ge
 		expires = c.now().Add(c.ttl)
 	}
 	c.entries[key] = geminiCacheEntry{name: cached.Name, expires: expires}
-	config.CachedContent = cached.Name
-	clearGeminiCacheHead(config)
+	req.CachedContent = cached.Name
+	clearGeminiCacheHead(req)
 }
 
 // geminiCacheHead returns the stable portion a cached-content resource owns.
 // The API needs the system instruction and tool declarations on the resource,
 // not beside its name on every later generation.
-func geminiCacheHead(model string, config *genai.GenerateContentConfig) (*genai.CreateCachedContentConfig, string, bool) {
-	head := &genai.CreateCachedContentConfig{
-		SystemInstruction: config.SystemInstruction,
-		Tools:             config.Tools,
-		ToolConfig:        config.ToolConfig,
+func geminiCacheHead(model string, req *generateRequest) (*cacheHead, string, bool) {
+	head := &cacheHead{
+		SystemInstruction: req.SystemInstruction,
+		Tools:             req.Tools,
+		ToolConfig:        req.ToolConfig,
 	}
 	raw, err := json.Marshal(head)
 	if err != nil || len(raw)/4 < minGeminiCachedTokens {
@@ -300,34 +356,33 @@ func geminiCacheHead(model string, config *genai.GenerateContentConfig) (*genai.
 	return head, fmt.Sprintf("%x", digest), true
 }
 
-func clearGeminiCacheHead(config *genai.GenerateContentConfig) {
-	config.SystemInstruction = nil
-	config.Tools = nil
-	config.ToolConfig = nil
+func clearGeminiCacheHead(req *generateRequest) {
+	req.SystemInstruction = nil
+	req.Tools = nil
+	req.ToolConfig = nil
 }
 
 // geminiThinkingConfig writes the control each generation accepts. Gemini 3
 // takes a named level; carrying 2.5's numeric budget into it can end a turn
 // without an answer. Off remains absent because models that always think
 // reject a zero budget and must keep their own default.
-func geminiThinkingConfig(effort llmeffort.Level, model string) *genai.ThinkingConfig {
+func geminiThinkingConfig(effort llmeffort.Level, model string) *thinkingConfig {
 	effort = effort.Fit(capability.For(model))
 	if !effort.On() {
 		return nil
 	}
 	if isGemini3(model) {
-		level := genai.ThinkingLevelHigh
+		level := "HIGH"
 		switch effort {
 		case llmeffort.Low:
-			level = genai.ThinkingLevelLow
+			level = "LOW"
 		case llmeffort.Medium:
-			level = genai.ThinkingLevelMedium
+			level = "MEDIUM"
 		}
-		return &genai.ThinkingConfig{ThinkingLevel: level}
+		return &thinkingConfig{ThinkingLevel: level}
 	}
 	if budget := effort.ThinkingBudget(0); budget > 0 {
-		b := int32(budget)
-		return &genai.ThinkingConfig{ThinkingBudget: &b}
+		return &thinkingConfig{ThinkingBudget: &budget}
 	}
 	return nil
 }
@@ -346,16 +401,14 @@ func isGemini3(model string) bool {
 // are one thing to a caller: the model declined. The rest, including a call
 // the API could not parse and a language it would not answer in, are endings
 // nothing above acts on differently.
-func geminiStop(reason genai.FinishReason) llm.StopReason {
+func geminiStop(reason string) llm.StopReason {
 	switch reason {
-	case genai.FinishReasonStop, genai.FinishReasonUnspecified, "":
+	case "STOP", "FINISH_REASON_UNSPECIFIED", "":
 		return llm.StopEnd
-	case genai.FinishReasonMaxTokens:
+	case "MAX_TOKENS":
 		return llm.StopLength
-	case genai.FinishReasonSafety, genai.FinishReasonRecitation,
-		genai.FinishReasonBlocklist, genai.FinishReasonProhibitedContent,
-		genai.FinishReasonSPII, genai.FinishReasonImageSafety,
-		genai.FinishReasonImageProhibitedContent, genai.FinishReasonImageRecitation:
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
 		return llm.StopRefusal
 	default:
 		return llm.StopOther
@@ -418,20 +471,20 @@ func appendThought(blocks []llm.ReasoningBlock, text string, sig []byte) []llm.R
 // from the call it answers. Consecutive results merge into one function turn,
 // in call order, which is also how Gemini tells apart two calls of the same
 // function made in the same round.
-func toGeminiContents(messages []llm.Message) ([]*genai.Content, *genai.Content) {
-	var contents []*genai.Content
-	var systemInstruction *genai.Content
+func toGeminiContents(messages []llm.Message) ([]content, *content) {
+	var contents []content
+	var systemInstruction *content
 
 	// lastCalls is the tool calls of the most recent assistant turn and
 	// answered how many of them have already been matched; pending collects
 	// the results owed to that turn until something else ends the run.
 	var lastCalls []llm.ToolCall
 	answered := 0
-	var pending []*genai.Part
+	var pending []part
 
 	flushPending := func() {
 		if len(pending) > 0 {
-			contents = append(contents, &genai.Content{Role: "function", Parts: pending})
+			contents = append(contents, content{Role: "function", Parts: pending})
 			pending = nil
 		}
 	}
@@ -439,8 +492,8 @@ func toGeminiContents(messages []llm.Message) ([]*genai.Content, *genai.Content)
 	for _, msg := range messages {
 		switch msg.Role {
 		case llm.RoleSystem:
-			systemInstruction = &genai.Content{
-				Parts: []*genai.Part{{Text: msg.Content}},
+			systemInstruction = &content{
+				Parts: []part{{Text: msg.Content}},
 				Role:  "user",
 			}
 		case llm.RoleUser:
@@ -450,12 +503,12 @@ func toGeminiContents(messages []llm.Message) ([]*genai.Content, *genai.Content)
 			// the rest.
 			parts := geminiAttachmentParts(msg.Attachments)
 			if msg.Content != "" || len(parts) == 0 {
-				parts = append(parts, &genai.Part{Text: msg.Content})
+				parts = append(parts, part{Text: msg.Content})
 			}
-			contents = append(contents, &genai.Content{Parts: parts, Role: "user"})
+			contents = append(contents, content{Parts: parts, Role: "user"})
 		case llm.RoleAssistant:
 			flushPending()
-			content := &genai.Content{Role: "model"}
+			turn := content{Role: "model"}
 			// Thinking leads the turn, carrying the signatures back on the
 			// parts they arrived on: a Gemini 3 turn whose function calls
 			// come back unsigned is one the model cannot pick up where it
@@ -464,27 +517,25 @@ func toGeminiContents(messages []llm.Message) ([]*genai.Content, *genai.Content)
 				if r.Text == "" && r.Signature == "" {
 					continue
 				}
-				content.Parts = append(content.Parts, &genai.Part{
+				turn.Parts = append(turn.Parts, part{
 					Text:             r.Text,
 					Thought:          true,
 					ThoughtSignature: decodeSignature(r.Signature),
 				})
 			}
 			if msg.Content != "" {
-				content.Parts = append(content.Parts, &genai.Part{Text: msg.Content})
+				turn.Parts = append(turn.Parts, part{Text: msg.Content})
 			}
 			for _, tc := range msg.ToolCalls {
-				args := map[string]any{}
-				_ = json.Unmarshal([]byte(tc.Arguments), &args)
-				content.Parts = append(content.Parts, &genai.Part{
-					FunctionCall: &genai.FunctionCall{
+				turn.Parts = append(turn.Parts, part{
+					FunctionCall: &functionCall{
 						Name: tc.Name,
-						Args: args,
+						Args: objectOrEmpty(json.RawMessage(tc.Arguments)),
 					},
 					ThoughtSignature: decodeSignature(tc.Signature),
 				})
 			}
-			contents = append(contents, content)
+			contents = append(contents, turn)
 			lastCalls, answered = msg.ToolCalls, 0
 		case llm.RoleTool:
 			name := msg.ToolCallID
@@ -492,8 +543,8 @@ func toGeminiContents(messages []llm.Message) ([]*genai.Content, *genai.Content)
 				name = lastCalls[i].Name
 				answered = i + 1
 			}
-			pending = append(pending, &genai.Part{
-				FunctionResponse: &genai.FunctionResponse{
+			pending = append(pending, part{
+				FunctionResponse: &functionResponse{
 					Name:     name,
 					Response: map[string]any{"result": msg.Content},
 					// A function response may carry media of its own, which
@@ -530,14 +581,14 @@ func matchGeminiCall(calls []llm.ToolCall, id string, answered int) (int, bool) 
 
 // geminiResponseParts carries the images on a tool result as inline media on
 // the function response.
-func geminiResponseParts(atts []attachment.Attachment) []*genai.FunctionResponsePart {
-	var parts []*genai.FunctionResponsePart
+func geminiResponseParts(atts []attachment.Attachment) []functionResponsePart {
+	var parts []functionResponsePart
 	for _, a := range atts {
 		if a.Kind != attachment.Image {
 			continue
 		}
-		parts = append(parts, &genai.FunctionResponsePart{
-			InlineData: &genai.FunctionResponseBlob{Data: a.Data, MIMEType: a.MediaType},
+		parts = append(parts, functionResponsePart{
+			InlineData: &blob{Data: a.Data, MIMEType: a.MediaType},
 		})
 	}
 	return parts
@@ -547,25 +598,25 @@ func geminiResponseParts(atts []attachment.Attachment) []*genai.FunctionResponse
 // Gemini takes images, PDFs and recordings as blobs, all three in the same
 // part; text attachments stay text, and so does a recording in a format the
 // model's list does not name. Each is led by its label as a text part.
-func geminiAttachmentParts(atts []attachment.Attachment) []*genai.Part {
-	var parts []*genai.Part
+func geminiAttachmentParts(atts []attachment.Attachment) []part {
+	var parts []part
 	for _, a := range atts {
-		parts = append(parts, &genai.Part{Text: a.Label()})
+		parts = append(parts, part{Text: a.Label()})
 		switch a.Kind {
 		case attachment.Image, attachment.Document:
-			parts = append(parts, &genai.Part{
-				InlineData: &genai.Blob{Data: a.Data, MIMEType: a.MediaType},
+			parts = append(parts, part{
+				InlineData: &blob{Data: a.Data, MIMEType: a.MediaType},
 			})
 		case attachment.Audio:
 			if mimeType, ok := geminiAudioMIME(a.MediaType); ok {
-				parts = append(parts, &genai.Part{
-					InlineData: &genai.Blob{Data: a.Data, MIMEType: mimeType},
+				parts = append(parts, part{
+					InlineData: &blob{Data: a.Data, MIMEType: mimeType},
 				})
 			} else {
-				parts = append(parts, &genai.Part{Text: a.AsText()})
+				parts = append(parts, part{Text: a.AsText()})
 			}
 		default:
-			parts = append(parts, &genai.Part{Text: a.AsText()})
+			parts = append(parts, part{Text: a.AsText()})
 		}
 	}
 	return parts
@@ -592,16 +643,16 @@ func geminiAudioMIME(mediaType string) (string, bool) {
 	return "", false
 }
 
-func toGeminiTools(tools []llm.Tool) []*genai.Tool {
-	decls := make([]*genai.FunctionDeclaration, len(tools))
+func toGeminiTools(tools []llm.Tool) []tool {
+	decls := make([]functionDeclaration, len(tools))
 	for i, t := range tools {
-		decls[i] = &genai.FunctionDeclaration{
+		decls[i] = functionDeclaration{
 			Name:                 t.Name,
 			Description:          t.Description,
-			ParametersJsonSchema: jsonSchemaToAny(t.Parameters),
+			ParametersJSONSchema: validSchema(t.Parameters),
 		}
 	}
-	return []*genai.Tool{{FunctionDeclarations: decls}}
+	return []tool{{FunctionDeclarations: decls}}
 }
 
 // applyGeminiRequestShape puts either the answer's schema or the tools on
@@ -615,45 +666,47 @@ func toGeminiTools(tools []llm.Tool) []*genai.Tool {
 // made of. The mime type is not optional decoration — the schema is ignored
 // without it — and the schema's name has nowhere to go here, which is why
 // the neutral form carries a name this dialect never sends.
-func applyGeminiRequestShape(config *genai.GenerateContentConfig, opts llm.CompletionOpts, model string) {
+func applyGeminiRequestShape(req *generateRequest, opts llm.CompletionOpts, model string) {
 	if schema := opts.SchemaFor(model); schema != nil {
-		config.ResponseMIMEType = "application/json"
-		config.ResponseJsonSchema = jsonSchemaToAny(schema.Schema)
+		req.GenerationConfig.ResponseMIMEType = "application/json"
+		req.GenerationConfig.ResponseJSONSchema = validSchema(schema.Schema)
 		return
 	}
 	if len(opts.Tools) == 0 {
 		return
 	}
-	config.Tools = toGeminiTools(opts.Tools)
+	req.Tools = toGeminiTools(opts.Tools)
 	if opts.ToolChoice != "" {
-		config.ToolConfig = toGeminiToolConfig(opts.ToolChoice)
+		req.ToolConfig = toGeminiToolConfig(opts.ToolChoice)
 	}
 }
 
-func toGeminiToolConfig(choice string) *genai.ToolConfig {
-	var mode genai.FunctionCallingConfigMode
+func toGeminiToolConfig(choice string) *toolConfig {
+	var mode string
 	switch choice {
 	case "auto":
-		mode = genai.FunctionCallingConfigModeAuto
+		mode = "AUTO"
 	case "any", "required":
-		mode = genai.FunctionCallingConfigModeAny
+		mode = "ANY"
 	case "none":
-		mode = genai.FunctionCallingConfigModeNone
+		mode = "NONE"
 	default:
-		mode = genai.FunctionCallingConfigModeAuto
+		mode = "AUTO"
 	}
-	return &genai.ToolConfig{
-		FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: mode},
+	return &toolConfig{
+		FunctionCallingConfig: &functionCallingConfig{Mode: mode},
 	}
 }
 
-func jsonSchemaToAny(raw json.RawMessage) any {
-	if len(raw) == 0 {
+// validSchema is a caller's JSON Schema as it goes on the wire, which is as it
+// was written. Nothing is sent for one that is empty or that is not JSON: an
+// invalid fragment would fail the marshalling of the whole request.
+func validSchema(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" || !json.Valid(trimmed) {
 		return nil
 	}
-	var v any
-	_ = json.Unmarshal(raw, &v)
-	return v
+	return trimmed
 }
 
 func init() {
@@ -670,5 +723,4 @@ func init() {
 		"gemini-2.5-pro",
 		"gemini-2.5-flash",
 	})
-	failure.RegisterErrorShape(errorShape)
 }

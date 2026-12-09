@@ -23,10 +23,8 @@ import (
 	"github.com/rfizzle/llm/failure"
 
 	// The backends register the error shapes their SDKs return.
-	_ "github.com/rfizzle/llm/gemini"
 	_ "github.com/rfizzle/llm/openai"
 	openai "github.com/sashabaranov/go-openai"
-	"google.golang.org/genai"
 )
 
 // anthropicError is the Messages API's refusal as the backend reads it off
@@ -80,8 +78,9 @@ func TestClassify_ProviderShapes(t *testing.T) {
 		{"anthropic context", anthropicError(t, 400, `{"error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000"}}`), failure.ClassContextLength},
 		{"anthropic 404 model", anthropicError(t, 404, `{"error":{"type":"not_found_error","message":"model: claude-x"}}`), failure.ClassModelNotFound},
 
-		// gemini, which reports its status in prose
-		{"gemini typed 429", genai.APIError{Code: 429, Message: "Resource has been exhausted"}, failure.ClassRateLimit},
+		// gemini, whose own refusals are read off the wire, and a gateway or
+		// an SDK in front of it that reports the status in prose
+		{"gemini 429", &failure.APIError{Status: 429, Message: "Resource has been exhausted"}, failure.ClassRateLimit},
 		{"gemini 401 in prose", errors.New("googleapi: Error 401: API key not valid"), failure.ClassAuth},
 		{"gemini 403 in prose", errors.New("googleapi: Error 403: forbidden"), failure.ClassAuth},
 		{"gemini 429 in prose", errors.New("googleapi: Error 429: rate limit"), failure.ClassRateLimit},
@@ -153,7 +152,7 @@ func TestClassify_TheLiteralStringsTheDialectsEmit(t *testing.T) {
 		},
 		{
 			"gemini context",
-			genai.APIError{Code: 400, Message: "The input token count (1305678) exceeds the maximum number of tokens allowed (1048575)."},
+			&failure.APIError{Status: 400, Message: "The input token count (1305678) exceeds the maximum number of tokens allowed (1048575)."},
 			failure.ClassContextLength,
 		},
 
