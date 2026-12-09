@@ -13,7 +13,7 @@ import (
 // redirect is a failure carrying its status, not a request to another origin.
 func TestRedirect_IsRefusedNotFollowed(t *testing.T) {
 	llmtest.RefusesRedirect(t, func(client *http.Client, baseURL string) error {
-		p := NewWith(client, "test-key", baseURL+"/v1", "gpt-5", "")
+		p := NewWith(Config{HTTPClient: client, APIKey: "test-key", BaseURL: baseURL + "/v1", Model: "gpt-5"})
 		ch, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
 		if err != nil {
 			return err

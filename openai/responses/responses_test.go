@@ -45,14 +45,14 @@ func responsesServer(t *testing.T, events []string, capture *responsesRequest) *
 }
 
 func newTestResponses(baseURL, model string) *Provider {
-	return NewWith(llmtest.HTTP.Client(), "test-key", baseURL+"/v1", model, "")
+	return NewWith(Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL + "/v1", Model: model})
 }
 
 func TestOpenAIResponses_Name(t *testing.T) {
 	if got := newTestResponses("http://unused", "").Name(); got != "openai-responses" {
 		t.Errorf("expected 'openai-responses', got %q", got)
 	}
-	if got := NewWith(nil, "k", "http://unused", "m", "gateway").Name(); got != "gateway" {
+	if got := NewWith(Config{APIKey: "k", BaseURL: "http://unused", Model: "m", Name: "gateway"}).Name(); got != "gateway" {
 		t.Errorf("a profile should be able to name it, got %q", got)
 	}
 }

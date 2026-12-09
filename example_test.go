@@ -56,7 +56,7 @@ func Example_streamAToolCall() {
 	}))
 	defer srv.Close()
 
-	p := responses.NewWith(origins.Client(), "sk-demo", srv.URL+"/v1", "demo-model", "")
+	p := responses.NewWith(responses.Config{HTTPClient: origins.Client(), APIKey: "sk-demo", BaseURL: srv.URL + "/v1", Model: "demo-model"})
 	events, err := p.StreamCompletion(context.Background(),
 		[]llm.Message{{Role: llm.RoleUser, Content: "What does go.mod say?"}},
 		llm.CompletionOpts{

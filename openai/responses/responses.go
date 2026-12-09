@@ -87,21 +87,48 @@ func New(opts llm.ResolveOpts) (*Provider, error) {
 		return nil, fmt.Errorf("%s is not set", llm.CurrentApp().KeyVars("OPENAI_API_KEY"))
 	}
 	baseURL := cmp.Or(opts.BaseURL, os.Getenv(llm.CurrentApp().BaseURLVar()), opts.ConfigBaseURL, defaultResponsesBaseURL)
-	p := NewWith(opts.HTTPClient, key, baseURL, cmp.Or(opts.Model, defaultResponsesModel), "openai-responses")
-	p.SetStreamIdle(opts.StreamIdleSeconds)
-	return p, nil
+	return NewWith(Config{
+		HTTPClient:        opts.HTTPClient,
+		APIKey:            key,
+		BaseURL:           baseURL,
+		Model:             opts.Model,
+		StreamIdleSeconds: opts.StreamIdleSeconds,
+	}), nil
 }
 
-// NewWith builds the provider over a caller-supplied HTTP
-// client and name, for gateway profiles.
-func NewWith(client *http.Client, apiKey, baseURL, model, name string) *Provider {
+// Config is everything NewWith needs. It reads nothing from the environment.
+type Config struct {
+	// HTTPClient carries the traffic; nil is a plain http.Client. It is
+	// copied so that it never follows a redirect, and left as it was.
+	HTTPClient *http.Client
+	// APIKey is sent as a bearer token.
+	APIKey string
+	// BaseURL is where the endpoint is served; empty is OpenAI's.
+	BaseURL string
+	// Model is the one a request names when its options name none; empty is
+	// the backend's default.
+	Model string
+	// Name is what the provider's failures are attributed to; empty is
+	// "openai-responses". A gateway profile names itself, so its failures
+	// say which gateway.
+	Name string
+	// StreamIdleSeconds is the idle deadline as the settings spell it
+	// (internal/idle).
+	StreamIdleSeconds int
+}
+
+// NewWith builds the provider over a caller-supplied HTTP client and name, for
+// gateway profiles.
+func NewWith(cfg Config) *Provider {
+	name := cmp.Or(cfg.Name, "openai-responses")
 	return &Provider{
-		client:   httpclient.NoRedirect(client),
-		apiKey:   apiKey,
-		baseURL:  strings.TrimSuffix(cmp.Or(baseURL, defaultResponsesBaseURL), "/"),
-		model:    cmp.Or(model, defaultResponsesModel),
-		name:     cmp.Or(name, "openai-responses"),
-		classify: failure.NewClassifier(cmp.Or(name, "openai-responses"), llm.CurrentApp().KeyVars("OPENAI_API_KEY"), apiKey),
+		client:   httpclient.NoRedirect(cfg.HTTPClient),
+		apiKey:   cfg.APIKey,
+		baseURL:  strings.TrimSuffix(cmp.Or(cfg.BaseURL, defaultResponsesBaseURL), "/"),
+		model:    cmp.Or(cfg.Model, defaultResponsesModel),
+		name:     name,
+		Deadline: idle.Of(cfg.StreamIdleSeconds),
+		classify: failure.NewClassifier(name, llm.CurrentApp().KeyVars("OPENAI_API_KEY"), cfg.APIKey),
 	}
 }
 
