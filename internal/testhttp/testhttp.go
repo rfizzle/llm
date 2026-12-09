@@ -73,6 +73,12 @@ func (r *Registry) RoundTrip(req *http.Request) (*http.Response, error) {
 	if h == nil {
 		return nil, fmt.Errorf("testhttp: no handler for %s", req.URL.Host)
 	}
+	// A context that has already ended refuses the request before the handler
+	// runs, as net/http's transport does. Without this the select below picks
+	// at random between a handler that answered at once and the ended context.
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
 	rec := newResponseRecorder()
 	go func() {
 		h.ServeHTTP(rec, req)
