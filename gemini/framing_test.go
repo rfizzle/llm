@@ -289,3 +289,38 @@ func TestFraming_ABrokenBodyFailsTheTurn(t *testing.T) {
 		t.Errorf("text %q, err %v: a body that ended short of its length is a failure", text, streamErr)
 	}
 }
+
+// A prompt the API refuses to answer comes back with the reason it was blocked
+// and no candidate at all. That is the model declining, and not an empty
+// answer.
+func TestFraming_ABlockedPromptIsARefusal(t *testing.T) {
+	events := rawStream(t, `data: {"promptFeedback":{"blockReason":"PROHIBITED_CONTENT","safetyRatings":[{"category":"X","probability":"HIGH"}]},"usageMetadata":{"promptTokenCount":9,"totalTokenCount":9}}`+"\n\n")
+	last := events[len(events)-1]
+	if !last.Done || last.Err != nil {
+		t.Fatalf("a refusal is a reply, not a failure: %+v", last)
+	}
+	if last.Stop != llm.StopRefusal {
+		t.Errorf("stop = %q, want %q", last.Stop, llm.StopRefusal)
+	}
+	if last.Usage == nil || last.Usage.PromptTokens != 9 {
+		t.Errorf("usage = %+v", last.Usage)
+	}
+}
+
+// A feedback block that names no reason is no block, and one beside an answer
+// does not take the answer's ending away from it.
+func TestFraming_PromptFeedbackThatBlocksNothing(t *testing.T) {
+	events := rawStream(t, `data: {"promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"},"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`+"\n\n")
+	last := events[len(events)-1]
+	if last.Stop != llm.StopEnd || textOf(events) != "ok" {
+		t.Errorf("stop %q, text %q", last.Stop, textOf(events))
+	}
+	events = rawStream(t, `data: {"promptFeedback":{}}`+"\n\n")
+	if last := events[len(events)-1]; last.Err != nil || last.Stop != llm.StopEnd {
+		t.Errorf("last %+v", last)
+	}
+	events = rawStream(t, `data: {"promptFeedback":{"blockReason":"SAFETY"},"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`+"\n\n")
+	if last := events[len(events)-1]; last.Stop != llm.StopEnd || textOf(events) != "ok" {
+		t.Errorf("an answer outranks the feedback: stop %q, text %q", last.Stop, textOf(events))
+	}
+}
