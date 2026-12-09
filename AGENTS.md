@@ -90,7 +90,7 @@ openai/               OpenAI chat completions, the Decisions API wire and the
 openai/responses/     Responses API backend and the ChatGPT plan route
 gemini/               Google Gemini backend
 openrouter/           OpenRouter backend, through openai/
-compat/               any OpenAI-compatible endpoint, through openai/
+compat/               any OpenAI-compatible endpoint, through internal/chatwire
 failure/              the closed failure taxonomy and retry hints
 flow/                 the bounded calls a request can be
 capability/           what a model can be asked; profile declarations
@@ -115,8 +115,8 @@ scripts/              docscheck and skillscheck (vendored), model-data.py
 
 Dependencies: backends import the root and the vocabularies; the root
 imports `attachment`, `cache`, `capability`, `effort` and `flow`, so those
-never import the root. Nothing imports a backend except that `compat`,
-`openrouter` and `openai/responses` build on `openai`.
+never import the root. Nothing imports a backend except that `openrouter`
+and `openai/responses` build on `openai`.
 
 ## Invariants
 
