@@ -14,6 +14,7 @@ import (
 	"github.com/rfizzle/llm/decision"
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/chatwire"
+	"github.com/rfizzle/llm/internal/httpclient"
 )
 
 // decisionsFloor is the models the native OpenAI providers offer the API on,
@@ -87,9 +88,9 @@ func PostDecisions(ctx context.Context, client *http.Client, baseURL, apiKey, na
 }
 
 func postDecisions(ctx context.Context, client *http.Client, baseURL, apiKey string, req decision.Request) (decision.Result, error) {
-	if client == nil {
-		client = &http.Client{}
-	}
+	// The caller's client is copied with redirects refused, as every other
+	// request is, so the key and the question are not re-posted elsewhere.
+	client = httpclient.NoRedirect(client)
 	wire := decisionsWire{Model: req.Model, Input: req.Input}
 	counted := len(req.Input)
 	for _, q := range req.Questions {

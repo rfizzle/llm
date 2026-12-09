@@ -301,8 +301,9 @@ func (t *cacheMarkTransport) mark(req *http.Request) error {
 	body = markOpenAICacheBody(body, t.ttl)
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
-	// GetBody is what a redirect or a retried HTTP/2 request replays the body
-	// from; without it the second attempt would send an empty one.
+	// GetBody is what a retried HTTP/2 request replays the body from; without
+	// it the second attempt would send an empty one. A redirect is never
+	// followed, so it is not what this is for.
 	req.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(body)), nil
 	}
