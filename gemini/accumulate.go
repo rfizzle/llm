@@ -22,6 +22,9 @@ type accumulator struct {
 	// started is set by the first chunk. A reply that never had one was not
 	// the stream it was asked for.
 	started bool
+	// dropSignatures reads no signature and keeps no reasoning block, the
+	// thinking text still streaming for display (Provider.dropSignatures).
+	dropSignatures bool
 }
 
 // apply takes one chunk and returns the events it adds, in the order its parts
@@ -50,6 +53,9 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 	}
 	var events []llm.StreamEvent
 	for _, part := range cand.Content.Parts {
+		if a.dropSignatures {
+			part.ThoughtSignature = nil
+		}
 		switch {
 		case part.FunctionCall != nil:
 			call := llm.ToolCall{
@@ -75,7 +81,9 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 			// a thought part, and it travels on its own channel rather than as
 			// a token, which would have printed the model's thinking as its
 			// reply.
-			a.reasoning = appendThought(a.reasoning, part.Text, part.ThoughtSignature)
+			if !a.dropSignatures {
+				a.reasoning = appendThought(a.reasoning, part.Text, part.ThoughtSignature)
+			}
 			if part.Text != "" {
 				events = append(events, llm.StreamEvent{Thinking: part.Text})
 			}
