@@ -1,0 +1,78 @@
+package responses
+
+import (
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/rfizzle/llm"
+	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/idle"
+)
+
+func readFrames(body string) []llm.StreamEvent {
+	classify := failure.NewClassifier("openai", "OPENAI_API_KEY", "sk-xxxx1234")
+	var out []llm.StreamEvent
+	for ev := range streamResponses(io.NopCloser(strings.NewReader(body)), classify, &idle.Watch{}, nil) {
+		out = append(out, ev)
+	}
+	return out
+}
+
+const completedLine = `data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2}}}`
+
+// Each data line is an event of its own: a stream that never writes the blank
+// line between events, or after the last one, still delivers them all.
+func TestFraming_ADataLineNeedsNoBlankLineAfterIt(t *testing.T) {
+	events := readFrames(`data: {"type":"response.output_text.delta","delta":"hi"}` + "\n" + completedLine + "\n")
+	last := events[len(events)-1]
+	if len(events) != 2 || events[0].Token != "hi" || !last.Done || last.Err != nil || last.Usage == nil || last.Usage.PromptTokens != 3 {
+		t.Errorf("events %+v", events)
+	}
+}
+
+// A last fragment the body ended in the middle of is not an event.
+func TestFraming_AFragmentCutBeforeItsNewlineIsDropped(t *testing.T) {
+	events := readFrames(`data: {"type":"response.output_text.delta","delta":"hi"}` + "\n\n" + completedLine)
+	last := events[len(events)-1]
+	if len(events) != 2 || events[0].Token != "hi" || !last.Done || last.Usage != nil {
+		t.Errorf("events %+v", events)
+	}
+}
+
+// An event line names the event for a payload that does not name itself.
+func TestFraming_TheEventLineNamesAPayloadThatHasNoType(t *testing.T) {
+	events := readFrames("event: response.output_text.delta\n" + `data: {"delta":"hi"}` + "\n\n" +
+		"event: response.completed\n" + `data: {"response":{"status":"completed"}}` + "\n\n")
+	if len(events) != 2 || events[0].Token != "hi" || !events[1].Done {
+		t.Errorf("events %+v", events)
+	}
+}
+
+// A payload's own type outranks the event line, and a blank line forgets the
+// name it saw.
+func TestFraming_APayloadTypeOutranksTheEventLine(t *testing.T) {
+	events := readFrames("event: response.failed\n" + `data: {"type":"response.output_text.delta","delta":"hi"}` + "\n\n" +
+		"event: response.output_text.delta\n\n" + `data: {"delta":"lost"}` + "\n\n" + completedLine + "\n\n")
+	if text := events[0].Token; text != "hi" || len(events) != 2 || !events[1].Done || events[1].Err != nil {
+		t.Errorf("events %+v", events)
+	}
+}
+
+func TestFraming_CommentsAreKeepalivesAndEmptyOrDoneLinesAreNot(t *testing.T) {
+	events := readFrames(": ping\n\ndata:\n\ndata: [DONE]\n\n" + completedLine + "\n\n")
+	if len(events) != 2 || !events[0].Keepalive || !events[1].Done {
+		t.Errorf("events %+v", events)
+	}
+}
+
+func TestFraming_ALineOverTheCapEndsTheTurnWithAFailure(t *testing.T) {
+	events := readFrames("data: " + strings.Repeat("x", 33<<20) + "\n\n")
+	last := events[len(events)-1]
+	if !last.Done || last.Err == nil {
+		t.Fatalf("last %+v", last)
+	}
+	if _, ok := failure.As(last.Err); !ok {
+		t.Errorf("not classified: %v", last.Err)
+	}
+}

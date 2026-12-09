@@ -18,15 +18,15 @@ package responses
 // a reader could use.
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
-	"strings"
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/cache"
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/idle"
+	"github.com/rfizzle/llm/internal/sse"
 )
 
 // Response stream event types.
@@ -130,10 +130,12 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 		defer body.Close()
 		defer watch.Stop()
 
-		scanner := bufio.NewScanner(body)
-		// A single event carries a whole tool-call payload, well past the
-		// 64KB default token size.
-		scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		// Every line pushes the idle deadline forward, the blank separators
+		// and the comments this reader has no use for included: what it
+		// watches for is silence on the wire (internal/idle). Each data line
+		// is an event of its own, a whole JSON object, so none waits on a
+		// blank line to arrive.
+		frames := sse.NewLineReader(body, watch.Alive)
 
 		// Tool calls seen on item events, kept as a fallback for a stream
 		// that ends without a terminal event.
@@ -151,24 +153,28 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 		var reasoning []llm.ReasoningBlock
 		reasoningSeen := map[string]bool{}
 
-		for scanner.Scan() {
-			// Every line pushes the idle deadline forward, including the
-			// blank separators and the keep-alive comments this reader has no
-			// use for: what it watches for is silence on the wire (internal/idle).
-			watch.Alive()
-			line := scanner.Text()
-			if strings.HasPrefix(line, ":") {
+		for {
+			frame, ok := frames.Next()
+			if !ok {
+				break
+			}
+			if frame.Comment {
 				ch <- llm.StreamEvent{Keepalive: true}
 				continue
 			}
-			payload, ok := sseData(line)
-			if !ok {
+			payload := bytes.TrimSpace(frame.Data)
+			if len(payload) == 0 || string(payload) == "[DONE]" {
 				continue
 			}
 			var ev responseEvent
-			if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			if err := json.Unmarshal(payload, &ev); err != nil {
 				// A frame the client can't read is not worth failing the turn over.
 				continue
+			}
+			// Every payload names its own type; the event line names it for
+			// one that does not.
+			if ev.Type == "" {
+				ev.Type = frame.Name
 			}
 
 			switch ev.Type {
@@ -233,9 +239,9 @@ func streamResponses(body io.ReadCloser, classify func(error) error, watch *idle
 			}
 		}
 
-		// The deadline is asked even where the scanner stopped without an
+		// The deadline is asked even where the reader stopped without an
 		// error: a cancelled body can read as a clean end of stream.
-		if err := watch.Err(scanner.Err()); err != nil {
+		if err := watch.Err(frames.Err()); err != nil {
 			ch <- llm.StreamEvent{ToolCalls: llm.CompletedToolCalls(orderedCalls(seen, order)), Reasoning: reasoning, Err: classify(err), Done: true}
 			return
 		}
@@ -271,20 +277,6 @@ func responsesStop(ev responseEvent) llm.StopReason {
 		// from, so it is neither.
 		return llm.StopOther
 	}
-}
-
-// sseData returns the JSON payload of a `data:` line. Event-name lines,
-// comments, and blank separators carry nothing the client needs, since every
-// payload names its own type.
-func sseData(line string) (string, bool) {
-	if !strings.HasPrefix(line, "data:") {
-		return "", false
-	}
-	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-	if payload == "" || payload == "[DONE]" {
-		return "", false
-	}
-	return payload, true
 }
 
 // toolCallFrom reads one call item. The name is mapped back here, on every
