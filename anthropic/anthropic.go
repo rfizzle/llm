@@ -20,6 +20,7 @@ import (
 	"github.com/rfizzle/llm/effort"
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/idle"
+	"github.com/rfizzle/llm/internal/sse"
 )
 
 const defaultAnthropicModel = "claude-opus-5"
@@ -252,16 +253,16 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	// separators and the comments this reader has no use for: what it watches
 	// for is silence on the wire (internal/idle).
 	began := &head{}
-	sse := newSSEReader(io.TeeReader(resp.Body, began), watch.Alive)
+	body := sse.NewReader(io.TeeReader(resp.Body, began), watch.Alive)
 	for {
-		frame, ok := sse.next()
+		frame, ok := body.Next()
 		if !ok {
 			break
 		}
 		// A gateway holds a quiet stream open with a comment or a ping, and
 		// each reaches the caller as an event that carries nothing
 		// (StreamEvent.Keepalive).
-		if frame.comment {
+		if frame.Comment {
 			ch <- llm.StreamEvent{Keepalive: true}
 			continue
 		}
@@ -306,7 +307,7 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 
 	// A cancelled stream can end without an error of its own, so the
 	// deadline is asked before the round is called finished.
-	if err := watch.Err(sse.err()); err != nil {
+	if err := watch.Err(body.Err()); err != nil {
 		fail(err)
 		return
 	}

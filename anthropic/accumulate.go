@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/rfizzle/llm"
+	"github.com/rfizzle/llm/internal/sse"
 )
 
 // The Messages API's stream, as far as this backend reads it. An event is one
@@ -297,8 +298,8 @@ var knownEvents = map[string]bool{
 // empty for a frame that is none of the events above, which is for the caller
 // to skip. A known event whose payload cannot be read is an error: skipping it
 // would lose argument fragments without a word.
-func decodeEvent(f sseFrame) (name string, ev *streamEvent, err error) {
-	name = f.name
+func decodeEvent(f sse.Frame) (name string, ev *streamEvent, err error) {
+	name = f.Name
 	if name == "ping" {
 		return name, nil, nil
 	}
@@ -306,7 +307,7 @@ func decodeEvent(f sseFrame) (name string, ev *streamEvent, err error) {
 		return "", nil, nil
 	}
 	ev = &streamEvent{}
-	if err := json.Unmarshal(f.data, ev); err != nil {
+	if err := json.Unmarshal(f.Data, ev); err != nil {
 		if name == "" {
 			// A frame with no name and no payload to name it by is not one
 			// of ours.
