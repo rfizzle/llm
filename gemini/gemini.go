@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -204,6 +205,15 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 	// would be the model saying nothing.
 	if !acc.started {
 		fail(sse.NotAStream(resp, began, "Gemini API", g.apiKey))
+		return
+	}
+
+	// A reply the API declined is a failure that says why, as it is on the
+	// Messages API, and not a finished reply with nothing in it. Words that
+	// streamed before a blocked ending have been delivered; the turn still
+	// fails.
+	if acc.stop == llm.StopRefusal {
+		fail(errors.New(geminiRefusal(acc.declined)))
 		return
 	}
 
@@ -451,6 +461,17 @@ func geminiStop(reason string) llm.StopReason {
 	default:
 		return llm.StopOther
 	}
+}
+
+// geminiRefusal is what a declined request says: the sentence the Messages API
+// backend uses, so one phrase reads the same from either, and the reason this
+// dialect named.
+func geminiRefusal(reason string) string {
+	msg := "request was declined by the model's safety system"
+	if reason != "" {
+		msg += " (" + reason + ")"
+	}
+	return msg
 }
 
 // geminiCallSeq numbers the ids we invent for function calls the API sent

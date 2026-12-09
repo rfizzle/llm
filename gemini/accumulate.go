@@ -19,6 +19,9 @@ type accumulator struct {
 	contentSig []byte
 	usage      *llm.Usage
 	stop       llm.StopReason
+	// declined names why the API declined, a prompt's block reason or a
+	// blocked ending's finish reason, and is empty for a reply it gave.
+	declined string
 	// started is set by the first chunk. A reply that never had one was not
 	// the stream it was asked for.
 	started bool
@@ -39,6 +42,7 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 		// candidate, and ends the reply as one the model declined.
 		if f := c.PromptFeedback; f != nil && f.BlockReason != "" && f.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
 			a.stop = llm.StopRefusal
+			a.declined = f.BlockReason
 		}
 		return nil
 	}
@@ -47,6 +51,10 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 	// so the latest non-empty one is the answer.
 	if cand.FinishReason != "" {
 		a.stop = geminiStop(cand.FinishReason)
+		a.declined = ""
+		if a.stop == llm.StopRefusal {
+			a.declined = cand.FinishReason
+		}
 	}
 	if cand.Content == nil {
 		return nil
