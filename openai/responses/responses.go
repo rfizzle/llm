@@ -28,6 +28,7 @@ import (
 	"github.com/rfizzle/llm/catalog"
 	"github.com/rfizzle/llm/decision"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/httpclient"
 	"github.com/rfizzle/llm/internal/idle"
 	llmopenai "github.com/rfizzle/llm/openai"
 	openai "github.com/sashabaranov/go-openai"
@@ -94,11 +95,8 @@ func New(opts llm.ResolveOpts) (*Provider, error) {
 // NewWith builds the provider over a caller-supplied HTTP
 // client and name, for gateway profiles.
 func NewWith(client *http.Client, apiKey, baseURL, model, name string) *Provider {
-	if client == nil {
-		client = &http.Client{}
-	}
 	return &Provider{
-		client:   client,
+		client:   httpclient.NoRedirect(client),
 		apiKey:   apiKey,
 		baseURL:  strings.TrimSuffix(cmp.Or(baseURL, defaultResponsesBaseURL), "/"),
 		model:    cmp.Or(model, defaultResponsesModel),

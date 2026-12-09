@@ -407,3 +407,40 @@ func (r *Recorder) Hosts() []string {
 	defer r.mu.Unlock()
 	return append([]string(nil), r.hosts...)
 }
+
+// RefusesRedirect checks the rule every backend's client follows: a redirect
+// to another origin is not followed, the other origin is never asked, the turn
+// fails with the redirect's status, and the caller's client is left as it was.
+// run sends one turn over the client it is given, against the base URL, and
+// returns the turn's error, from the call or from the stream.
+func RefusesRedirect(t *testing.T, run func(client *http.Client, baseURL string) error) {
+	t.Helper()
+	var landed int
+	var mu sync.Mutex
+	other := HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		landed++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(other.Close)
+	origin := HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(origin.Close)
+
+	client := HTTP.Client()
+	err := run(client, origin.URL)
+	var f *failure.Failure
+	if !errors.As(err, &f) || f.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("err = %v, want a failure carrying status 307", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if landed != 0 {
+		t.Errorf("the redirect target received %d requests, want 0", landed)
+	}
+	if client.CheckRedirect != nil {
+		t.Error("the caller's client was changed")
+	}
+}
