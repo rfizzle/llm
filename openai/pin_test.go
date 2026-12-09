@@ -68,3 +68,30 @@ func TestChatRequest_WholeRequestOnGPT56(t *testing.T) {
 		"prompt_cache_options":  map[string]any{"ttl": "30m"},
 	})
 }
+
+// What the wire documents as required is sent even where the turn is empty,
+// and what it documents as optional is left out where there is nothing to say.
+func TestChatRequest_TheDocumentedShapeOfAnEmptyTurn(t *testing.T) {
+	zero := 0.0
+	got := llmtest.ChatRequestMap(t, chatDialect, llm.CompletionOpts{
+		Model:       "gpt-4.1",
+		Temperature: &zero,
+		Tools:       []llm.Tool{{Name: "now"}},
+	}, []llm.Message{
+		{Role: llm.RoleUser},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "now"}}},
+		{Role: llm.RoleTool, ToolCallID: "c1"},
+	})
+	llmtest.WantRequest(t, got, map[string]any{
+		"model": "gpt-4.1",
+		"messages": []any{
+			map[string]any{"role": "user", "content": ""},
+			map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "now", "arguments": "{}"}}}},
+			map[string]any{"role": "tool", "tool_call_id": "c1", "content": ""},
+		},
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+		"temperature":    0.0,
+		"tools":          []any{map[string]any{"type": "function", "function": map[string]any{"name": "now"}}},
+	})
+}

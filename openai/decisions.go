@@ -13,7 +13,7 @@ import (
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/decision"
 	"github.com/rfizzle/llm/failure"
-	openai "github.com/sashabaranov/go-openai"
+	"github.com/rfizzle/llm/internal/chatwire"
 )
 
 // decisionsFloor is the models the native OpenAI providers offer the API on,
@@ -119,14 +119,9 @@ func postDecisions(ctx context.Context, client *http.Client, baseURL, apiKey str
 		return decision.Result{}, err
 	}
 	if resp.StatusCode/100 != 2 {
-		// The SDK's own error type, so the failure taxonomy reads the status
-		// and the body exactly as it reads a refused completion's.
-		return decision.Result{}, &openai.RequestError{
-			HTTPStatus:     resp.Status,
-			HTTPStatusCode: resp.StatusCode,
-			Err:            fmt.Errorf("decisions: %s", resp.Status),
-			Body:           raw,
-		}
+		// Read the way a refused completion is, so the failure taxonomy
+		// sees the status, the endpoint's words and its code alike.
+		return decision.Result{}, chatwire.ErrorFromBody(resp.StatusCode, resp.Header, raw)
 	}
 	var reply decisionsReply
 	if err := json.Unmarshal(raw, &reply); err != nil {

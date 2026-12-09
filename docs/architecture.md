@@ -94,6 +94,21 @@ A gateway holds a quiet stream open with an SSE comment or a ping. Each
 dialect hands it to the caller as an event that carries nothing, so a
 surface can tell a quiet live stream from one that has said nothing.
 
+## Chat completions share one wire
+
+The OpenAI backend, the compatible endpoints and OpenRouter speak the same
+chat-completions wire, and differ in a header, the field a reply's ceiling
+goes in, and what is layered over the transport. The request, the messages and
+tools it carries, the stream reader, the model list and the reading of a
+refusal are written once, in a package none of the three exports, so no
+backend imports another for them. A request is sent once, over `net/http`, and
+a refusal the endpoint wrote is read into the failure's status, message, code,
+parameter and request id.
+
+A request a chat dialect refuses is returned as the error of the call that
+opened the stream, not delivered on it, because a caller reads the first
+refusal there.
+
 ## Pricing is a snapshot table
 
 One public table carries what a model costs, how much context it has and how

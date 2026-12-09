@@ -17,10 +17,7 @@ import (
 )
 
 func newTestOpenAI(baseURL string, model string) *Chat {
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = baseURL
-	cfg.HTTPClient = &http.Client{Transport: NewPromptCacheTransport(llmtest.HTTP.Client().Transport)}
-	return NewChatWith(openai.NewClientWithConfig(cfg), model)
+	return NewChatWith(Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL, Model: model})
 }
 
 func TestOpenAI_Name(t *testing.T) {
@@ -31,7 +28,7 @@ func TestOpenAI_Name(t *testing.T) {
 }
 
 func TestOpenAI_DefaultModel(t *testing.T) {
-	p := NewChatWith(openai.NewClient("fake"), "")
+	p := NewChatWith(Config{})
 	if p.model != "gpt-5.6-terra" {
 		t.Errorf("expected default model 'gpt-5.6-terra', got %q", p.model)
 	}
