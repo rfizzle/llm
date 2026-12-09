@@ -3,6 +3,7 @@ package sse
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 )
 
@@ -10,6 +11,10 @@ import (
 // argument fragment or a signature, far past the scanner's 64 KiB default; the
 // buffer starts small and grows only as far as a line needs.
 const maxLine = 32 << 20
+
+// ErrEventTooLarge is why a body ended whose one event gathered more data
+// than a line may hold.
+var ErrEventTooLarge = errors.New("sse: event data over the size cap")
 
 // Frame is one thing read off the stream: a comment, which a gateway
 // writes to hold a quiet stream open, or an event with the name and data its
@@ -36,13 +41,19 @@ type Reader struct {
 	name    string
 	data    []byte
 	hasData bool
+
+	// maxEvent bounds the data one event may gather from its lines; a body
+	// that never sends the blank line would otherwise grow it for as long as
+	// the lines keep the idle deadline alive.
+	maxEvent int
+	err      error
 }
 
 // NewReader reads r, and calls alive for every line it reads.
 func NewReader(r io.Reader, alive func()) *Reader {
 	scan := bufio.NewScanner(r)
 	scan.Buffer(make([]byte, 0, 4096), maxLine)
-	return &Reader{scan: scan, alive: alive}
+	return &Reader{scan: scan, alive: alive, maxEvent: maxLine}
 }
 
 // NewLineReader reads r a data line at a time, for the dialects that send one
@@ -73,6 +84,9 @@ func scanTerminatedLines(data []byte, atEOF bool) (advance int, token []byte, er
 // dispatched by the blank line that closes it, so one the body ended in the
 // middle of is dropped, not delivered half-read.
 func (r *Reader) Next() (frame Frame, ok bool) {
+	if r.err != nil {
+		return Frame{}, false
+	}
 	for r.scan.Scan() {
 		r.alive()
 		line := r.scan.Bytes()
@@ -103,6 +117,15 @@ func (r *Reader) Next() (frame Frame, ok bool) {
 		case "event":
 			r.name = string(value)
 		case "data":
+			grown := len(r.data) + len(value)
+			if r.hasData {
+				grown++
+			}
+			if grown > r.maxEvent {
+				r.err = ErrEventTooLarge
+				r.data = nil
+				return Frame{}, false
+			}
 			if r.hasData {
 				r.data = append(r.data, '\n')
 			}
@@ -137,4 +160,9 @@ func (r *Reader) nextLine(line []byte) (Frame, bool) {
 }
 
 // Err is why the body ended, nil for a clean end.
-func (r *Reader) Err() error { return r.scan.Err() }
+func (r *Reader) Err() error {
+	if r.err != nil {
+		return r.err
+	}
+	return r.scan.Err()
+}
