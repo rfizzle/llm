@@ -105,6 +105,7 @@ chatgpt/              ChatGPT plan sign-in: OAuth with PKCE, refresh, revoke
 chatgpt/credstore/    where the sign-in record lives: Store and FileStore
 internal/cachemarks/  where prompt-cache markers go, chosen once for both paths
 internal/idle/        the idle deadline every stream runs under
+internal/sse/         the event-stream reader the Anthropic and Gemini backends share
 internal/llmtest/     test support shared by the backends
 internal/testhttp/    in-memory HTTP origins for tests
 scripts/              docscheck and skillscheck (vendored), model-data.py
