@@ -75,7 +75,9 @@ Every backend's errors are classified into one closed set of failure classes,
 matched by identity, never by their text. A class says whether the failure
 is recoverable (a rate limit, an overloaded server, a network failure) and
 carries the wait the provider named, in its message, its response headers or
-its error details, if it named one.
+its error details, if it named one. The key a request was sent with is
+replaced in the failure's text wherever the endpoint quoted it back, and only
+that exact key is: recognising a secret by its shape is the application's.
 
 A provider's request never follows a redirect: the client a backend is
 handed is copied with that rule set, a 3xx comes back as an answer that is

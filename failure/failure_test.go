@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -143,5 +144,39 @@ func TestSetLogger_NilAndUnsetDiscard(t *testing.T) {
 	record(&Failure{Provider: "openai", Class: ClassRateLimit})
 	if log() == nil {
 		t.Fatal("a nil logger must be the discard logger")
+	}
+}
+
+func TestClassify_TheConfiguredKeyIsRedactedAndOnlyThat(t *testing.T) {
+	const key = "sk-live-0123456789abcdef"
+	err := &APIError{
+		Status:    401,
+		Message:   `invalid key "` + key + `" (also ` + key + `); other sk-live-zzzz stays`,
+		Code:      "bad_" + key,
+		Param:     key,
+		RequestID: "req-" + key,
+	}
+	f, ok := As(NewClassifier("acme", "ACME_API_KEY", key)(err))
+	if !ok {
+		t.Fatal("not classified")
+	}
+	if want := `invalid key "[redacted]" (also [redacted]); other sk-live-zzzz stays`; f.Message != want {
+		t.Errorf("Message = %q, want %q", f.Message, want)
+	}
+	for _, got := range []string{f.Code, f.Param, f.RequestID} {
+		if strings.Contains(got, key) {
+			t.Errorf("field %q still carries the key", got)
+		}
+	}
+	if f.KeyTail != "cdef" {
+		t.Errorf("KeyTail = %q, want cdef", f.KeyTail)
+	}
+}
+
+func TestClassify_AnEmptyKeyRedactsNothing(t *testing.T) {
+	msg := "plain refusal"
+	f, _ := As(NewClassifier("acme", "ACME_API_KEY", "")(&APIError{Status: 401, Message: msg}))
+	if f.Message != msg {
+		t.Errorf("Message = %q, want %q", f.Message, msg)
 	}
 }

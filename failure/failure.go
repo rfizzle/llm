@@ -224,6 +224,9 @@ func As(err error) (*Failure, bool) {
 	return nil, false
 }
 
+// Redacted is what stands in a message for the key it quoted.
+const Redacted = "[redacted]"
+
 // classifier is one dialect's binding of the shared taxonomy: the provider
 // name and the key it sends, which are the only things the classification
 // needs that the error itself cannot say.
@@ -242,6 +245,17 @@ func NewClassifier(name, keyEnv, key string) func(error) error {
 	return c.classify
 }
 
+// redact replaces the key this classifier was built with, wherever the
+// endpoint's text repeats it, because an error page may echo the request that
+// carried it. Only that exact key is replaced: recognising a secret by its
+// shape is the application's.
+func (c classifier) redact(s string) string {
+	if c.key == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.key, Redacted)
+}
+
 // classify names one error. A failure that is already classified passes
 // through untouched, so a dialect that wraps another dialect (a gateway
 // profile over the openai client) does not re-answer the question.
@@ -253,6 +267,7 @@ func (c classifier) classify(err error) error {
 		return f
 	}
 	status, message := errorShape(err)
+	message = c.redact(message)
 	f := &Failure{
 		Provider: c.name,
 		Status:   status,
@@ -263,7 +278,7 @@ func (c classifier) classify(err error) error {
 	}
 	var coded *APIError
 	if errors.As(err, &coded) {
-		f.Code, f.Param, f.RequestID = coded.Code, coded.Param, coded.RequestID
+		f.Code, f.Param, f.RequestID = c.redact(coded.Code), c.redact(coded.Param), c.redact(coded.RequestID)
 	}
 	f.Class = classOf(err, status, f.Code, message)
 	f.RetryAfter = retryAfter(message)

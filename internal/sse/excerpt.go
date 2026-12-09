@@ -41,7 +41,7 @@ func (h *Head) Write(p []byte) (int, error) {
 func NotAStream(resp *http.Response, began *Head, what, key string) *failure.APIError {
 	text := string(began.buf)
 	if key != "" {
-		text = strings.ReplaceAll(text, key, "[redacted]")
+		text = strings.ReplaceAll(text, key, failure.Redacted)
 	}
 	excerpt := strings.Join(strings.Fields(strings.ToValidUTF8(text, "")), " ")
 	if excerpt == "" {
