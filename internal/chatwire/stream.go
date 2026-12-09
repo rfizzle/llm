@@ -342,22 +342,21 @@ func chatUsage(u *chunkUsage) *llm.Usage {
 	return usage
 }
 
-// terminal is the event that ends the stream, whichever of the two
-// endings got here: the usage chunk that follows the finish reason, or the
-// body running out under it — which is also the ending of a gateway that
-// sends no usage at all, and of one that folds usage into the finish-reason
-// chunk. A ceiling reached mid-call keeps only the calls that are whole —
-// half a JSON object would reach a tool as malformed input and be answered as
-// though the model had asked for something.
+// terminal is the event that ends the stream, whichever of the two endings got
+// here: the usage chunk that follows the finish reason, or the body running out
+// under it — which is also the ending of a gateway that sends no usage at all,
+// and of one that folds usage into the finish-reason chunk. Only the calls that
+// are whole are delivered, whatever the ending: half a JSON object would reach a
+// tool as malformed input and be answered as though the model had asked for
+// something, and a body that ends in the middle of a call says nothing about
+// what the call was to be. The stop reason is the one the stream named, so a
+// round that named tool_calls and was cut inside its last call ends as a tool
+// round with the calls that were finished, possibly none.
 func (r *round) terminal() llm.StreamEvent {
-	calls := r.toolCalls.calls()
-	if r.stop == llm.StopLength {
-		calls = llm.CompletedToolCalls(calls)
-	}
+	calls := llm.CompletedToolCalls(r.toolCalls.calls())
 	if len(calls) == 0 {
-		// calls() returns an empty non-nil slice for an empty set, and a
-		// terminal event carrying one is a round with tool calls to every
-		// reader that only checks the length.
+		// An empty non-nil slice on a terminal event is a round with tool
+		// calls to every reader that only checks the length.
 		calls = nil
 	}
 	return llm.StreamEvent{ToolCalls: calls, Usage: r.usage, Stop: r.stop, Done: true}
