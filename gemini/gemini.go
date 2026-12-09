@@ -300,7 +300,11 @@ func (g *Provider) createCache(ctx context.Context, model string, head *cacheHea
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(createCacheRequest{Model: name, cacheHead: *head})
+	body, err := json.Marshal(createCacheRequest{
+		Model:     name,
+		TTL:       fmt.Sprintf("%ds", int64(g.cache.ttl/time.Second)),
+		cacheHead: *head,
+	})
 	if err != nil {
 		return nil, err
 	}

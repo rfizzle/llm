@@ -99,8 +99,8 @@ func TestCache_AHeadIsCreatedOnceAndThenNamed(t *testing.T) {
 			t.Errorf("the cache lacks %s: %v", key, create)
 		}
 	}
-	if _, ok := create["ttl"]; ok {
-		t.Errorf("no lifetime is sent today, got %v", create["ttl"])
+	if create["ttl"] != "3600s" {
+		t.Errorf("ttl = %v, want the default lifetime as the API spells it", create["ttl"])
 	}
 	if _, ok := create["contents"]; ok {
 		t.Errorf("the conversation does not belong in the cache, got %v", create["contents"])
@@ -204,5 +204,28 @@ func TestCache_AShortHeadMakesNoCache(t *testing.T) {
 	want := map[string]any{"role": "user", "parts": []any{map[string]any{"text": "brief"}}}
 	if !reflect.DeepEqual(origin.turns[0]["systemInstruction"], any(want)) {
 		t.Errorf("systemInstruction = %v", origin.turns[0]["systemInstruction"])
+	}
+}
+
+// The lifetime the session configured is the one the cache is made for.
+func TestCache_SendsTheConfiguredLifetime(t *testing.T) {
+	for _, tc := range []struct{ configured, want string }{
+		{"5m", "300s"},
+		{"1h", "3600s"},
+		{"", "3600s"},
+	} {
+		t.Run(tc.configured, func(t *testing.T) {
+			origin := &cacheOrigin{name: "cachedContents/one", expire: time.Now().Add(time.Hour)}
+			srv := llmtest.HTTP.NewServer(origin)
+			defer srv.Close()
+			p, err := New(llm.ResolveOpts{APIKey: "test-key", BaseURL: srv.URL, HTTPClient: llmtest.HTTP.Client(), CacheTTL: tc.configured})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runCacheTurn(t, p, llm.Message{Role: llm.RoleUser, Content: "one"})
+			if len(origin.creates) != 1 || origin.creates[0]["ttl"] != tc.want {
+				t.Errorf("creates = %v, want ttl %q", origin.creates, tc.want)
+			}
+		})
 	}
 }
