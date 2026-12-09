@@ -14,7 +14,6 @@ import (
 	"github.com/rfizzle/llm/cache"
 	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/llmtest"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 func newTestOpenRouter(baseURL string, model string) *Provider {
@@ -22,12 +21,7 @@ func newTestOpenRouter(baseURL string, model string) *Provider {
 }
 
 func newTestOpenRouterWithCache(baseURL, model, cacheTTL string) *Provider {
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = baseURL
-	cfg.HTTPClient = &http.Client{
-		Transport: &openRouterTransport{base: cache.NewMarkTransport(&llmtest.HTTP, cacheTTL)},
-	}
-	return NewWith(openai.NewClientWithConfig(cfg), model)
+	return NewWith(Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL, Model: model, CacheTTL: cacheTTL})
 }
 
 func TestOpenRouter_Name(t *testing.T) {
@@ -148,13 +142,7 @@ func TestOpenRouter_StreamCompletion(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		for _, tok := range tokens {
-			chunk := openai.ChatCompletionStreamResponse{
-				Choices: []openai.ChatCompletionStreamChoice{
-					{Delta: openai.ChatCompletionStreamChoiceDelta{Content: tok}},
-				},
-			}
-			data, _ := json.Marshal(chunk)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			fmt.Fprintf(w, "data: %s\n\n", llmtest.TextChunk(tok))
 			flusher.Flush()
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -185,7 +173,9 @@ func TestOpenRouter_StreamCompletion(t *testing.T) {
 func TestOpenRouter_StreamCompletion_OptsOverrideModel(t *testing.T) {
 	var receivedModel string
 	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req openai.ChatCompletionRequest
+		var req struct {
+			Model string `json:"model"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		receivedModel = req.Model
 		w.Header().Set("Content-Type", "text/event-stream")
