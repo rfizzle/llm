@@ -60,6 +60,20 @@ func cmpOr(a, b string) string {
 	return b
 }
 
+// streamError turns an error written into a chunk of an open stream into the
+// refusal it carries. The response was a 200 when it began, so there is no
+// status of its own: the one the error names in its code, where that is an HTTP
+// status, is what the classifier's table of statuses needs.
+func streamError(raw json.RawMessage, requestID string) *failure.APIError {
+	e := readError(raw)
+	message := cmpOr(e.message, cmpOr(e.typ, "the stream reported an error"))
+	var status int
+	if n, err := strconv.Atoi(e.code); err == nil && n >= 400 && n <= 599 {
+		status = n
+	}
+	return &failure.APIError{Status: status, Message: message, Code: cmpOr(e.code, e.typ), Param: e.param, RequestID: requestID}
+}
+
 // apiError is the error object as a gateway may have written it.
 type apiError struct {
 	message, typ, code, param string

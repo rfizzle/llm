@@ -87,3 +87,25 @@ func TestNotAStream_AUsageAloneIsAnAnswer(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func streamTurn(t *testing.T, body string) (string, llm.StreamEvent) {
+	t.Helper()
+	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("x-request-id", "req_3")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	p := NewChatWith(Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "sk-test-key-123", BaseURL: srv.URL + "/v1"})
+	ch, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	var last llm.StreamEvent
+	for ev := range ch {
+		text += ev.Token
+		last = ev
+	}
+	return text, last
+}
