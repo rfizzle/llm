@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rfizzle/llm/failure"
 )
@@ -55,5 +56,34 @@ func TestHTTPError_ReadsNoMoreThanTheBound(t *testing.T) {
 	}
 	if len(got.Message) != maxErrorBody {
 		t.Errorf("message is %d bytes", len(got.Message))
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+		want   time.Duration
+	}{
+		{"seconds", map[string]string{"Retry-After": "7"}, 7 * time.Second},
+		{"milliseconds outrank seconds", map[string]string{"Retry-After": "7", "retry-after-ms": "1500"}, 1500 * time.Millisecond},
+		{"a date", map[string]string{"Retry-After": now.Add(90 * time.Second).UTC().Format(http.TimeFormat)}, 90 * time.Second},
+		{"a date in the past", map[string]string{"Retry-After": now.Add(-time.Hour).UTC().Format(http.TimeFormat)}, 0},
+		{"negative", map[string]string{"Retry-After": "-5"}, 0},
+		{"negative milliseconds fall back to seconds", map[string]string{"retry-after-ms": "-1", "Retry-After": "3"}, 3 * time.Second},
+		{"garbage", map[string]string{"Retry-After": "soon"}, 0},
+		{"too large to be a duration", map[string]string{"Retry-After": "99999999999999999"}, 0},
+		{"none", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			for k, v := range tc.header {
+				h.Set(k, v)
+			}
+			if got := retryAfter(h, now); got != tc.want {
+				t.Errorf("retryAfter = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
