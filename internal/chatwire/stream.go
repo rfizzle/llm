@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -166,11 +167,17 @@ type round struct {
 	// StopEnd is the zero value, so the flag is what says a reason has been
 	// read at all.
 	stopped bool
+	// started is set by the first chunk that carries a choice or the usage.
+	// A reply that never had one was no chat-completions stream, whatever its
+	// status said.
+	started bool
 }
 
 // Stream reads the event stream of a response Open returned, and closes its
 // body. The stream runs under the watch, which every line read pushes forward.
-func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch) <-chan llm.StreamEvent {
+// key is the one the request was sent under, which a failure quoting the reply
+// leaves out.
+func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, key string) <-chan llm.StreamEvent {
 	ch := make(chan llm.StreamEvent)
 	go func() {
 		defer close(ch)
@@ -181,7 +188,8 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch) 
 		// Every line pushes the idle deadline forward, the blank separators
 		// and the comments this loop goes on to ignore included: what it
 		// watches for is silence on the wire (internal/idle).
-		body := sse.NewLineReader(resp.Body, watch.Alive)
+		began := &sse.Head{}
+		body := sse.NewLineReader(io.TeeReader(resp.Body, began), watch.Alive)
 		for {
 			frame, ok := body.Next()
 			if !ok {
@@ -217,6 +225,16 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch) 
 			r.fail(err)
 			return
 		}
+		// A reply that carried no chunk was not the stream it was asked for,
+		// whatever its status said: a gateway's page, a proxy's JSON and an
+		// empty body all end the loop above without an error, and reporting
+		// any of them as an empty answer would be the model saying nothing.
+		if !r.started {
+			notStream := sse.NotAStream(resp, began, "chat completions", key)
+			notStream.RequestID = resp.Header.Get("x-request-id")
+			r.fail(notStream)
+			return
+		}
 		ch <- r.terminal()
 	}()
 	return ch
@@ -224,6 +242,9 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch) 
 
 // apply reads one chunk, and reports whether the round is over.
 func (r *round) apply(c *chunk) (over bool) {
+	if c.Usage != nil || len(c.Choices) > 0 {
+		r.started = true
+	}
 	if c.Usage != nil {
 		r.usage = chatUsage(c.Usage)
 		// With stream_options.include_usage the tokens for the whole round

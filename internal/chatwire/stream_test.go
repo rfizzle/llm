@@ -26,7 +26,7 @@ func readStreamFrom(t *testing.T, body io.ReadCloser) []llm.StreamEvent {
 	_, watch := idle.Deadline{}.Guard(context.Background())
 	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
 	var out []llm.StreamEvent
-	for ev := range Stream(resp, failure.NewClassifier("test", "KEY", "k"), watch) {
+	for ev := range Stream(resp, failure.NewClassifier("test", "KEY", "k"), watch, "k") {
 		out = append(out, ev)
 	}
 	return out
@@ -208,7 +208,7 @@ func TestStream_CommentsKeepTheIdleDeadlineAlive(t *testing.T) {
 	_, watch := idle.After(llmtest.Idle).Guard(context.Background())
 	resp := &http.Response{StatusCode: 200, Body: pr}
 	var events []llm.StreamEvent
-	for ev := range Stream(resp, failure.NewClassifier("test", "KEY", "k"), watch) {
+	for ev := range Stream(resp, failure.NewClassifier("test", "KEY", "k"), watch, "k") {
 		events = append(events, ev)
 	}
 	if last := events[len(events)-1]; last.Err != nil || text(events) != "hi" {
