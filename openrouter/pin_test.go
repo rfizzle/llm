@@ -44,3 +44,5 @@ func TestChatRequest_WholeRequest(t *testing.T) {
 		"tool_choice":           "auto",
 	})
 }
+
+func TestChatFixes(t *testing.T) { llmtest.PinChatFixes(t, chatDialect) }

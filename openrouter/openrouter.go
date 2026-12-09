@@ -13,9 +13,8 @@ import (
 	"github.com/rfizzle/llm/capability"
 	"github.com/rfizzle/llm/catalog"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/chatwire"
 	"github.com/rfizzle/llm/internal/idle"
-	llmopenai "github.com/rfizzle/llm/openai"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 const (
@@ -35,50 +34,82 @@ const (
 )
 
 type Provider struct {
-	client *openai.Client
+	client chatwire.Client
+	apiKey string
 	model  string
 	// Deadline ends a turn whose stream stops writing (internal/idle).
 	idle.Deadline
 	classify func(error) error
 }
 
+// Config is everything NewWith needs. It reads nothing from the environment.
+type Config struct {
+	// HTTPClient carries the traffic; nil is a plain http.Client. It is
+	// copied, so that it never follows a redirect and so that the gateway's
+	// headers and cache marks can be layered over its transport, and it is
+	// left as it was.
+	HTTPClient *http.Client
+	// APIKey is sent as a bearer token; empty sends no Authorization header.
+	APIKey string
+	// BaseURL is where the API is served; empty is OpenRouter's own.
+	BaseURL string
+	// Model is the one a request names when its options name none; empty is
+	// the backend's default.
+	Model string
+	// CacheTTL is the session's configured cache lifetime as it was written,
+	// empty for the default (llm/cache).
+	CacheTTL string
+	// StreamIdleSeconds is the idle deadline as the settings spell it
+	// (internal/idle).
+	StreamIdleSeconds int
+}
+
+// New resolves the key and the address the way the other backends do: what the
+// caller passed, then the app's variables, then the vendor's own, then the
+// config file.
 func New(opts llm.ResolveOpts) (*Provider, error) {
 	key := cmp.Or(opts.APIKey, os.Getenv(llm.CurrentApp().APIKeyVar()), os.Getenv("OPENROUTER_API_KEY"), opts.ConfigAPIKey)
 	if key == "" {
 		return nil, fmt.Errorf("%s is not set", llm.CurrentApp().KeyVars("OPENROUTER_API_KEY"))
 	}
+	return NewWith(Config{
+		HTTPClient:        opts.HTTPClient,
+		APIKey:            key,
+		BaseURL:           cmp.Or(opts.BaseURL, os.Getenv(llm.CurrentApp().BaseURLVar()), opts.ConfigBaseURL),
+		Model:             opts.Model,
+		CacheTTL:          opts.CacheTTL,
+		StreamIdleSeconds: opts.StreamIdleSeconds,
+	}), nil
+}
 
-	model := cmp.Or(opts.Model, defaultOpenRouterModel)
-	baseURL := cmp.Or(opts.BaseURL, os.Getenv(llm.CurrentApp().BaseURLVar()), opts.ConfigBaseURL, defaultOpenRouterBaseURL)
-
-	cfg := openai.DefaultConfig(key)
-	cfg.BaseURL = baseURL
-	// A caller's client keeps its timeout, proxy and redirect policy; the
-	// gateway's headers and cache marks are layered over its transport.
-	httpClient := &http.Client{}
-	if opts.HTTPClient != nil {
-		copied := *opts.HTTPClient
-		httpClient = &copied
+// NewWith builds a provider from a Config. The gateway's attribution headers
+// and cache marks are layered over the client's transport whichever
+// constructor built the provider, so a request carries the same either way.
+func NewWith(cfg Config) *Provider {
+	// A caller's client keeps its timeout and proxy; the gateway's headers
+	// and cache marks are layered over its transport.
+	var httpClient http.Client
+	if cfg.HTTPClient != nil {
+		httpClient = *cfg.HTTPClient
 	}
 	base := httpClient.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	httpClient.Transport = &openRouterTransport{base: cache.NewMarkTransport(base, opts.CacheTTL)}
-	cfg.HTTPClient = httpClient
+	httpClient.Transport = &openRouterTransport{base: cache.NewMarkTransport(base, cfg.CacheTTL)}
 
 	return &Provider{
-		client:   openai.NewClientWithConfig(cfg),
-		model:    model,
-		Deadline: idle.Of(opts.StreamIdleSeconds),
-		classify: failure.NewClassifier("openrouter", llm.CurrentApp().KeyVars("OPENROUTER_API_KEY"), key),
-	}, nil
+		client:   chatwire.NewClient(&httpClient, cmp.Or(cfg.BaseURL, defaultOpenRouterBaseURL), cfg.APIKey),
+		apiKey:   cfg.APIKey,
+		model:    cmp.Or(cfg.Model, defaultOpenRouterModel),
+		Deadline: idle.Of(cfg.StreamIdleSeconds),
+		classify: failure.NewClassifier("openrouter", llm.CurrentApp().KeyVars("OPENROUTER_API_KEY"), cfg.APIKey),
+	}
 }
 
-// openRouterTransport is the one thing this gateway needs said that the
-// OpenAI client has no field for: the two attribution headers. They are a
-// property of the wire and not of the conversation, so this is where they can
-// be reached.
+// openRouterTransport is the one thing this gateway needs said that a request
+// has no field for: the attribution headers. They are a property of the wire
+// and not of the conversation, so this is where they can be reached.
 //
 // The cache breakpoints are the other such property and are no longer here.
 // They belong to every path that sends this dialect to a gateway, not to this
@@ -125,23 +156,16 @@ func openRouterSessionID(messages []llm.Message) string {
 	return fmt.Sprintf("%s-%x", llm.CurrentApp().Name, h.Sum(nil)[:16])
 }
 
-func NewWith(client *openai.Client, model string) *Provider {
-	if model == "" {
-		model = defaultOpenRouterModel
-	}
-	return &Provider{
-		client:   client,
-		model:    model,
-		classify: failure.NewClassifier("openrouter", llm.CurrentApp().KeyVars("OPENROUTER_API_KEY"), ""),
-	}
-}
-
 func (o *Provider) Name() string { return "openrouter" }
 
 // ListModels enumerates OpenRouter's catalog from GET /v1/models — hundreds
 // of ids, so the picker shows them filtered to the chat-capable ones.
 func (o *Provider) ListModels(ctx context.Context) ([]string, error) {
-	return llmopenai.ListModels(ctx, o.client)
+	names, err := o.client.Models(ctx)
+	if err != nil {
+		return nil, o.classify(err)
+	}
+	return names, nil
 }
 
 func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message, opts llm.CompletionOpts) (<-chan llm.StreamEvent, error) {
@@ -150,17 +174,7 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		model = opts.Model
 	}
 
-	req := openai.ChatCompletionRequest{
-		Model:    model,
-		Messages: llmopenai.ChatMessages(messages),
-		Stream:   true,
-		StreamOptions: &openai.StreamOptions{
-			IncludeUsage: true,
-		},
-	}
-	if opts.Temperature != nil {
-		req.Temperature = float32(*opts.Temperature)
-	}
+	req := chatwire.NewRequest(model, messages, opts)
 	if opts.MaxTokens > 0 {
 		// The ceiling goes in `max_completion_tokens`: chat completions
 		// deprecated `max_tokens` and the reasoning families refuse it
@@ -176,23 +190,25 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		req.ReasoningEffort = effort
 	}
 	if len(opts.Tools) > 0 {
-		req.Tools = llmopenai.ChatTools(opts.Tools)
+		req.Tools = chatwire.Tools(opts.Tools)
 		if opts.ToolChoice != "" {
 			req.ToolChoice = opts.ToolChoice
 		}
 	}
 
 	// The stream and the request that opens it both run under the idle
-	// deadline (internal/idle).
+	// deadline (internal/idle). The send is made here, and not on the
+	// stream's goroutine, so a request the gateway refused is the error this
+	// returns.
 	ctx = context.WithValue(ctx, openRouterSessionContextKey{}, openRouterSessionID(messages))
 	ctx, watch := o.Guard(ctx)
-	stream, err := o.client.CreateChatCompletionStream(ctx, req)
+	resp, err := o.client.Open(ctx, req)
 	if err != nil {
 		defer watch.Stop()
 		return nil, o.classify(watch.Err(err))
 	}
 
-	return llmopenai.StreamChat(stream, o.classify, watch), nil
+	return chatwire.Stream(resp, o.classify, watch, o.apiKey), nil
 }
 
 func init() {

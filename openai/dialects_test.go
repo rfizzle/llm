@@ -15,7 +15,6 @@ import (
 	llmopenai "github.com/rfizzle/llm/openai"
 	"github.com/rfizzle/llm/openai/responses"
 	"github.com/rfizzle/llm/openrouter"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 // A gateway's ping is an event on the stream: it carries no text and nothing
@@ -324,10 +323,7 @@ func newCompat(baseURL, model string) *compat.Provider {
 // gateway's own client does; the attribution headers are the gateway
 // package's and are pinned there.
 func newOpenRouter(baseURL string, model string) *openrouter.Provider {
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = baseURL
-	cfg.HTTPClient = &http.Client{Transport: cache.NewMarkTransport(&llmtest.HTTP, "")}
-	return openrouter.NewWith(openai.NewClientWithConfig(cfg), model)
+	return openrouter.NewWith(openrouter.Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL, Model: model})
 }
 
 func newResponses(baseURL, model string) *responses.Provider {
