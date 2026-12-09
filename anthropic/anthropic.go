@@ -318,9 +318,10 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	calls := acc.toolCalls()
 	if stop == llm.StopLength {
 		// A reply cut at the ceiling may have stopped in the middle of
-		// writing a call, and this dialect needs its own reading of what
-		// survived that.
-		calls = anthropicWholeCalls(acc)
+		// writing a call. The calls above are only the ones the model
+		// finished, so what is left to ask is the same as of a dropped
+		// stream's: an id and a name to answer with.
+		calls = llm.CompletedToolCalls(calls)
 	}
 	ch <- llm.StreamEvent{
 		ToolCalls: calls,
@@ -413,31 +414,6 @@ func anthropicStop(reason string) llm.StopReason {
 	default:
 		return llm.StopOther
 	}
-}
-
-// anthropicWholeCalls is the tool calls a reply cut off at the model's output
-// ceiling may still be acted on: the ones whose arguments the model finished
-// writing.
-//
-// It cannot be CompletedToolCalls, and that is the trap. A cut-off argument
-// string reads as `{}` — a valid JSON object and indistinguishable from a call
-// that genuinely takes no arguments. Handed that, the filter every other
-// dialect uses passes a `write_file` with no path as a request the model made.
-// So the fragments are judged as they arrived instead: a block that received
-// argument bytes that do not parse is a call the ceiling landed inside of, and
-// it is dropped.
-func anthropicWholeCalls(acc *accumulator) []llm.ToolCall {
-	var calls []llm.ToolCall
-	for _, b := range acc.blocks {
-		if b.typ != "tool_use" {
-			continue
-		}
-		if b.input.Len() > 0 && !llm.WholeArguments(b.input.String()) {
-			continue
-		}
-		calls = append(calls, llm.ToolCall{ID: b.id, Name: b.name, Arguments: b.arguments()})
-	}
-	return llm.CompletedToolCalls(calls)
 }
 
 // toAnthropicMessages converts the neutral message history to Anthropic's
