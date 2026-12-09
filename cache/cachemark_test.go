@@ -10,9 +10,8 @@ import (
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/cache"
 	"github.com/rfizzle/llm/capability"
+	"github.com/rfizzle/llm/internal/chatwire"
 	"github.com/rfizzle/llm/internal/llmtest"
-	llmopenai "github.com/rfizzle/llm/openai"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 // openAIBody is a chat-completions request in the shape the OpenAI-speaking
@@ -20,14 +19,47 @@ import (
 // to without disturbing.
 func openAIBody(t *testing.T, model string, msgs ...llm.Message) []byte {
 	t.Helper()
-	raw, err := json.Marshal(openai.ChatCompletionRequest{
+	raw, err := json.Marshal(chatwire.Request{
 		Model:    model,
-		Messages: llmopenai.ChatMessages(msgs),
+		Messages: chatwire.Messages(msgs),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// decodedRequest is a chat-completions request read back off the wire: the
+// parts of it the marking must leave as they were.
+type decodedRequest struct {
+	Model    string           `json:"model"`
+	Messages []decodedMessage `json:"messages"`
+}
+
+type decodedMessage struct {
+	Role      string          `json:"role"`
+	Content   json.RawMessage `json:"content"`
+	ToolCalls []struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+}
+
+// words is what a message says: its string, or the last of its parts, which is
+// where the sentence goes once a marker has turned the content into parts.
+func (m decodedMessage) words() string {
+	var text string
+	if json.Unmarshal(m.Content, &text) == nil {
+		return text
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(m.Content, &parts) == nil && len(parts) > 0 {
+		return parts[len(parts)-1].Text
+	}
+	return ""
 }
 
 func TestMarkOpenAICacheBodyMarksTheSamePositionsAsTheNativePath(t *testing.T) {
@@ -99,7 +131,7 @@ func TestMarkOpenAICacheBodyWhenTheLastMessageCannotHoldAMarker(t *testing.T) {
 		t.Fatalf("markers = %v, want the head and the one message that can carry one", got)
 	}
 
-	var req openai.ChatCompletionRequest
+	var req decodedRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		t.Fatalf("the marked body is not a request any more: %v", err)
 	}
@@ -123,7 +155,7 @@ func TestMarkOpenAICacheBodyChangesNothingButTheMarkers(t *testing.T) {
 	before := openAIBody(t, "anthropic/claude-sonnet-4-6", msgs...)
 	after := cache.MarkOpenAICacheBody(before, cache.DefaultTTL)
 
-	var was, is openai.ChatCompletionRequest
+	var was, is decodedRequest
 	if err := json.Unmarshal(before, &was); err != nil {
 		t.Fatal(err)
 	}
@@ -134,13 +166,9 @@ func TestMarkOpenAICacheBodyChangesNothingButTheMarkers(t *testing.T) {
 		t.Fatalf("the request changed shape: %+v against %+v", was, is)
 	}
 	for i, msg := range was.Messages {
-		text := is.Messages[i].Content
-		if parts := is.Messages[i].MultiContent; len(parts) > 0 {
-			text = parts[len(parts)-1].Text
-		}
-		if msg.Role != is.Messages[i].Role || msg.Content != text {
+		if msg.Role != is.Messages[i].Role || msg.words() != is.Messages[i].words() {
 			t.Errorf("message %d says something else now: %q/%q against %q/%q",
-				i, msg.Role, msg.Content, is.Messages[i].Role, text)
+				i, msg.Role, msg.words(), is.Messages[i].Role, is.Messages[i].words())
 		}
 	}
 }

@@ -186,6 +186,8 @@ func TestStop_MapsEveryReasonTheDialectNames(t *testing.T) {
 	for reason, want := range map[string]llm.StopReason{
 		"stop": llm.StopEnd, "": llm.StopEnd, "tool_calls": llm.StopTool, "function_call": llm.StopTool,
 		"length": llm.StopLength, "content_filter": llm.StopRefusal, "error": llm.StopOther,
+		// A reason this dialect has not invented yet.
+		"eos": llm.StopOther,
 	} {
 		if got := Stop(reason); got != want {
 			t.Errorf("Stop(%q) = %q, want %q", reason, got, want)

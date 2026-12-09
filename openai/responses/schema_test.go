@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/rfizzle/llm"
+	"github.com/rfizzle/llm/internal/chatwire"
 	"github.com/rfizzle/llm/internal/llmtest"
-	llmopenai "github.com/rfizzle/llm/openai"
 )
 
 // A tool whose arguments are an array of objects has to arrive at the model
@@ -29,7 +29,7 @@ func TestToolSchema_NestedArraySurvivesEveryDialect(t *testing.T) {
 		dialect string
 		schema  any
 	}{
-		{"openai", llmopenai.ChatTools(tools)[0].Function.Parameters},
+		{"openai", chatwire.Tools(tools)[0].Function.Parameters},
 		{"openai responses", toResponsesTools(tools)[0].Parameters},
 	} {
 		raw, err := json.Marshal(tc.schema)

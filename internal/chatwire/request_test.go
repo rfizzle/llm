@@ -120,3 +120,63 @@ func TestNewRequest_ATemperatureTheCallerSetIsSentZeroIncluded(t *testing.T) {
 		})
 	}
 }
+
+// Every role converts, and a call carries the id, name and arguments it was
+// made with, in the order it was made.
+func TestMessages_EveryRoleAndEveryCallConvert(t *testing.T) {
+	got := Messages([]llm.Message{
+		{Role: llm.RoleSystem, Content: "you are helpful"},
+		{Role: llm.RoleUser, Content: "read my file"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "call_1", Name: "read_file", Arguments: `{"path":"/tmp/test.go"}`},
+			{ID: "call_2", Name: "list_directory", Arguments: `{"path":"."}`},
+		}},
+		{Role: llm.RoleTool, Content: "package main", ToolCallID: "call_1"},
+	})
+	if len(got) != 4 {
+		t.Fatalf("got %d messages", len(got))
+	}
+	for i, want := range []map[string]any{
+		{"role": "system", "content": "you are helpful"},
+		{"role": "user", "content": "read my file"},
+		{"role": "assistant", "tool_calls": []any{
+			map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "read_file", "arguments": `{"path":"/tmp/test.go"}`}},
+			map[string]any{"id": "call_2", "type": "function", "function": map[string]any{"name": "list_directory", "arguments": `{"path":"."}`}},
+		}},
+		{"role": "tool", "tool_call_id": "call_1", "content": "package main"},
+	} {
+		if g := wire(t, got[i]); !reflect.DeepEqual(g, want) {
+			t.Errorf("message %d = %v, want %v", i, g, want)
+		}
+	}
+}
+
+// Each attachment is led by the label that says what it is, then its bytes or
+// its text form, and the sentence comes last.
+func TestMessages_LabelLeadsEachAttachment(t *testing.T) {
+	for _, tc := range llmtest.LabelledCases(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			got := wire(t, Messages([]llm.Message{{
+				Role: llm.RoleUser, Content: tc.Att.Handle + " shows it", Attachments: []attachment.Attachment{tc.Att},
+			}})[0])
+			parts, _ := got["content"].([]any)
+			if len(parts) != 3 {
+				t.Fatalf("got %v, want label, bytes, sentence", got["content"])
+			}
+			label, body, sentence := parts[0].(map[string]any), parts[1].(map[string]any), parts[2].(map[string]any)
+			if label["type"] != "text" || label["text"] != tc.Label {
+				t.Fatalf("first part = %v, want the label %q", label, tc.Label)
+			}
+			if tc.Att.Kind == attachment.Image {
+				if body["type"] != "image_url" {
+					t.Fatalf("the picture should follow its label, got %v", body)
+				}
+			} else if body["type"] != "text" || body["text"] != tc.Att.AsText() {
+				t.Fatalf("second part = %v, want the attachment's text form", body)
+			}
+			if sentence["text"] != tc.Att.Handle+" shows it" {
+				t.Fatalf("the sentence should come last, got %v", sentence)
+			}
+		})
+	}
+}
