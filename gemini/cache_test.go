@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rfizzle/llm"
+	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/llmtest"
 )
 
@@ -227,5 +228,58 @@ func TestCache_SendsTheConfiguredLifetime(t *testing.T) {
 				t.Errorf("creates = %v, want ttl %q", origin.creates, tc.want)
 			}
 		})
+	}
+}
+
+// hangingCreate answers a cache create never, and every turn as usual.
+type hangingCreate struct {
+	cacheOrigin
+	creating chan struct{}
+}
+
+func (o *hangingCreate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/cachedContents") {
+		select {
+		case o.creating <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+		return
+	}
+	o.cacheOrigin.ServeHTTP(w, r)
+}
+
+// A create that is accepted and never answered is abandoned at the idle
+// deadline: the turn goes ahead uncached, and the next one is not held behind
+// the cache's lock.
+func TestCache_ACreateThatNeverAnswersIsAbandonedAtTheIdleDeadline(t *testing.T) {
+	origin := &hangingCreate{creating: make(chan struct{}, 4)}
+	srv := llmtest.HTTP.NewServer(origin)
+	defer srv.Close()
+	p := newTestProvider(t, srv.URL, func(p *Provider) { p.Deadline = idle.After(llmtest.Idle) })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCacheTurn(t, p, llm.Message{Role: llm.RoleUser, Content: "one"})
+		runCacheTurn(t, p, llm.Message{Role: llm.RoleUser, Content: "two"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * llmtest.Idle):
+		t.Fatal("a create that never answers held the turn")
+	}
+	origin.mu.Lock()
+	defer origin.mu.Unlock()
+	if len(origin.turns) != 2 {
+		t.Fatalf("turns = %d, want both to proceed", len(origin.turns))
+	}
+	for i, turn := range origin.turns {
+		if _, ok := turn["cachedContent"]; ok {
+			t.Errorf("turn %d names a cache that was never made", i)
+		}
+		if turn["systemInstruction"] == nil {
+			t.Errorf("turn %d lacks the head it was left to send", i)
+		}
 	}
 }
