@@ -8,6 +8,10 @@
 //
 //	import _ "github.com/rfizzle/llm/gemini"
 //
+// The thought signatures the API attaches to a function call, to thinking and
+// to the reply's text are carried and sent back on the part they arrived on, as
+// received.
+//
 // The API is addressed by the base URL the caller passes, else the
 // GOOGLE_GEMINI_BASE_URL variable, else the config file's, else Google's own.
 // The key travels in a header and never in the address.

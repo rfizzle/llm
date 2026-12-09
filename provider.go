@@ -34,6 +34,12 @@ type Message struct {
 	// that requested tools needs it, and only the providers that require it
 	// back put it on the wire.
 	Reasoning []ReasoningBlock
+	// ContentSignature is the opaque token the provider attached to the
+	// text of this message, base64 like ToolCall.Signature. Only the Gemini
+	// backend sets it, from StreamEvent.ContentSignature, and only it reads
+	// it back: it goes on the text part of the next request exactly as
+	// received. A message with no text sends none.
+	ContentSignature string
 	// Machine marks a user-role message nobody typed: a check-in, a steer, a
 	// gate verdict, a secret's announcement, a tree notice, the summary a
 	// compaction restarts from, the output of a /run. Every provider is
@@ -167,6 +173,11 @@ type StreamEvent struct {
 	// rides the terminal event beside ToolCalls, and for the same reason:
 	// what the model finished has to survive into the next request.
 	Reasoning []ReasoningBlock
+	// ContentSignature is the opaque token the provider attached to the
+	// reply's text, base64 like ToolCall.Signature, kept for the assistant
+	// Message of the same name. Only the Gemini backend sets it; when the
+	// reply carried several, it is the last one.
+	ContentSignature string
 	// Thinking is reasoning text as it arrives, the way Token is answer text
 	// as it arrives. It is a second channel rather than more Token because
 	// the two are different acts and the transcript draws them as different

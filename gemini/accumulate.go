@@ -14,8 +14,11 @@ import (
 type accumulator struct {
 	calls     []llm.ToolCall
 	reasoning []llm.ReasoningBlock
-	usage     *llm.Usage
-	stop      llm.StopReason
+	// contentSig is the signature the reply's text carried, the last one when
+	// there were several. It can arrive on a chunk with no text.
+	contentSig []byte
+	usage      *llm.Usage
+	stop       llm.StopReason
 	// started is set by the first chunk. A reply that never had one was not
 	// the stream it was asked for.
 	started bool
@@ -76,8 +79,16 @@ func (a *accumulator) apply(c *chunk) []llm.StreamEvent {
 			if part.Text != "" {
 				events = append(events, llm.StreamEvent{Thinking: part.Text})
 			}
-		case part.Text != "":
-			events = append(events, llm.StreamEvent{Token: part.Text})
+		case part.InlineData == nil && part.FunctionResponse == nil:
+			// A text part, or a chunk with no text that only carries the
+			// signature the reply closes with. Media is not carried, so a
+			// signature on it is not the text's.
+			if len(part.ThoughtSignature) > 0 {
+				a.contentSig = part.ThoughtSignature
+			}
+			if part.Text != "" {
+				events = append(events, llm.StreamEvent{Token: part.Text})
+			}
 		}
 	}
 	return events

@@ -210,7 +210,7 @@ func (g *Provider) stream(ctx context.Context, watch *idle.Watch, model string, 
 		// because "what survives a cut reply" must not have four answers.
 		calls = llm.CompletedToolCalls(calls)
 	}
-	send(llm.StreamEvent{ToolCalls: calls, Reasoning: acc.reasoning, Usage: acc.usage, Stop: llm.StopForCalls(acc.stop, calls), Done: true})
+	send(llm.StreamEvent{ToolCalls: calls, Reasoning: acc.reasoning, ContentSignature: encodeSignature(acc.contentSig), Usage: acc.usage, Stop: llm.StopForCalls(acc.stop, calls), Done: true})
 }
 
 // send posts the request and returns the response, whatever its status.
@@ -555,8 +555,11 @@ func toGeminiContents(messages []llm.Message) ([]content, *content) {
 					ThoughtSignature: decodeSignature(r.Signature),
 				})
 			}
+			// The text's own signature rides the text part. A turn with no
+			// text sends none: a part with only a signature is not one the
+			// API is known to take.
 			if msg.Content != "" {
-				turn.Parts = append(turn.Parts, part{Text: msg.Content})
+				turn.Parts = append(turn.Parts, part{Text: msg.Content, ThoughtSignature: decodeSignature(msg.ContentSignature)})
 			}
 			for _, tc := range msg.ToolCalls {
 				turn.Parts = append(turn.Parts, part{
