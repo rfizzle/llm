@@ -148,11 +148,6 @@ func (a *accumulator) apply(name string, ev *streamEvent) (progress, error) {
 			a.usage.merge(u)
 		}
 
-	case "message_stop":
-		for _, b := range a.blocks {
-			b.finalized = true
-		}
-
 	case "content_block_start":
 		if ev.Index != len(a.blocks) {
 			return p, fmt.Errorf("received event of type %s for content block at index %d, expected index %d", name, ev.Index, len(a.blocks))
@@ -228,33 +223,38 @@ func (u *usage) merge(later *usage) {
 	}
 }
 
-// arguments is the call's arguments once the block is complete. A block that
-// has not reached its own stop, or whose pieces are not JSON, has none yet, and
-// an object with no keys stands for them: that is also what a call that takes
-// no arguments looks like.
-func (b *accBlock) arguments() string {
+// arguments is the call's arguments, and whether the block holds a call at
+// all. It does not while the block has not reached its own stop, and not when
+// the pieces it was sent are not JSON: a call the stream ended in the middle
+// of is a fragment, and a fragment is worse than nothing — it would be
+// executed against arguments the model never finished choosing. A call that
+// takes no arguments sends no pieces, and is complete with an empty object.
+func (b *accBlock) arguments() (string, bool) {
 	if !b.finalized {
-		return "{}"
+		return "", false
 	}
 	args := strings.TrimSpace(b.input.String())
 	if args == "" {
 		if start := strings.TrimSpace(string(b.startInput)); start != "" && llm.WholeArguments(start) {
-			return start
+			return start, true
 		}
-		return "{}"
+		return "{}", true
 	}
 	if !json.Valid([]byte(args)) {
-		return "{}"
+		return "", false
 	}
-	return args
+	return args, true
 }
 
-// toolCalls reads the tool-use blocks out of the message.
+// toolCalls reads the calls the model finished writing out of the message.
 func (a *accumulator) toolCalls() []llm.ToolCall {
 	var calls []llm.ToolCall
 	for _, b := range a.blocks {
-		if b.typ == "tool_use" {
-			calls = append(calls, llm.ToolCall{ID: b.id, Name: b.name, Arguments: b.arguments()})
+		if b.typ != "tool_use" {
+			continue
+		}
+		if args, ok := b.arguments(); ok {
+			calls = append(calls, llm.ToolCall{ID: b.id, Name: b.name, Arguments: args})
 		}
 	}
 	return calls
