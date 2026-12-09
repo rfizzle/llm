@@ -364,3 +364,14 @@ func TestFailure_ADetailOfAnotherShape(t *testing.T) {
 		t.Errorf("message %q, RetryAfter %v", f.Message, f.RetryAfter)
 	}
 }
+
+// The per-minute limit says "quota" and names a wait in a RetryInfo detail;
+// waiting helps, so it is a rate limit.
+func TestFailure_AQuotaWordedLimitWithARetryInfoIsARateLimit(t *testing.T) {
+	f, _ := refusal(t, 429, nil, `{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. Please retry in 34.5s.","status":"RESOURCE_EXHAUSTED","details":[`+
+		`{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests"}]},`+
+		`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}`)
+	if f.Class != failure.ClassRateLimit || f.RetryAfter != 34*time.Second {
+		t.Errorf("class %v, RetryAfter %v", f.Class, f.RetryAfter)
+	}
+}
