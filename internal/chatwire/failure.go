@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/httpclient"
 )
 
 // maxErrorBody bounds how much of a refusal's body is read: enough for any
@@ -45,6 +46,9 @@ func ErrorFromBody(status int, header http.Header, raw []byte) *failure.APIError
 	}
 	if message == "" {
 		message = fmt.Sprintf("HTTP %d", status)
+	}
+	if refused := httpclient.Refused(status, header); refused != "" {
+		message = refused
 	}
 	return &failure.APIError{
 		Status:     status,
