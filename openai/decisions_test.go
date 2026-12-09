@@ -8,6 +8,7 @@ import (
 
 	"github.com/rfizzle/llm/decision"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/chatwire"
 	"github.com/rfizzle/llm/internal/llmtest"
 )
 
@@ -23,8 +24,8 @@ func decisionsServer(t *testing.T, reply string) (*Chat, *http.Request, *[]byte)
 		_, _ = io.WriteString(w, reply)
 	}))
 	t.Cleanup(srv.Close)
-	o := &Chat{model: "gpt-6-luna", decisions: decisionsEndpoint{
-		client: llmtest.HTTP.Client(), baseURL: srv.URL + "/v1", apiKey: "sk-test",
+	o := &Chat{model: "gpt-6-luna", client: chatwire.Client{
+		HTTP: llmtest.HTTP.Client(), BaseURL: srv.URL + "/v1", APIKey: "sk-test",
 	}}
 	return o, got, body
 }

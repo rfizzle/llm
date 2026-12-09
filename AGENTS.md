@@ -85,8 +85,8 @@ Package doc comments (`doc.go`) are the detailed map.
 .                     the root package llm: message, tool-call, stream and
                       usage types, the provider registry, the caller's identity
 anthropic/            Anthropic Messages API backend
-openai/               OpenAI chat completions, and what every chat-completions
-                      dialect shares (converters, stream reader, model list)
+openai/               OpenAI chat completions, the Decisions API wire and the
+                      prompt-cache floor
 openai/responses/     Responses API backend and the ChatGPT plan route
 gemini/               Google Gemini backend
 openrouter/           OpenRouter backend, through openai/
@@ -104,6 +104,7 @@ pricing/              model price and context table, snapshot in models.json
 chatgpt/              ChatGPT plan sign-in: OAuth with PKCE, refresh, revoke
 chatgpt/credstore/    where the sign-in record lives: Store and FileStore
 internal/cachemarks/  where prompt-cache markers go, chosen once for both paths
+internal/chatwire/   the chat-completions wire the OpenAI-shaped dialects share
 internal/idle/        the idle deadline every stream runs under
 internal/httpclient/  the client a backend is handed, copied so it refuses redirects
 internal/sse/         the event-stream reader and the not-a-stream failure the backends share

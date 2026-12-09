@@ -123,7 +123,7 @@ func WantFragments(t *testing.T, got []llm.ToolCallDelta, want []llm.ToolCallDel
 
 // CaptureChatRequest runs one completion against a server that decodes the
 // request body and answers with an empty stream, and hands back what went
-// out on the wire. Decoding into a map rather than the SDK's request type is
+// out on the wire. Decoding into a map rather than a request struct is
 // the point: a field the struct would fill in with its zero value has to be
 // distinguishable from one that was never sent.
 func CaptureChatRequest(t *testing.T, run func(baseURL string) (<-chan llm.StreamEvent, error)) map[string]any {

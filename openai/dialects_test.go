@@ -313,10 +313,7 @@ func TestStreamOpenAI_AChunkWithNoIDAndNoIndexIsAFailure(t *testing.T) {
 // reachable from here.
 
 func newChat(baseURL string, model string) *llmopenai.Chat {
-	cfg := openai.DefaultConfig("test-key")
-	cfg.BaseURL = baseURL
-	cfg.HTTPClient = &http.Client{Transport: llmopenai.NewPromptCacheTransport(llmtest.HTTP.Client().Transport)}
-	return llmopenai.NewChatWith(openai.NewClientWithConfig(cfg), model)
+	return llmopenai.NewChatWith(llmopenai.Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL, Model: model})
 }
 
 func newCompat(baseURL, model string) *compat.Provider {
