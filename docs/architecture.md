@@ -77,6 +77,12 @@ is recoverable (a rate limit, an overloaded server, a network failure) and
 carries the wait the provider named, in its message, its response headers or
 its error details, if it named one.
 
+A provider's request never follows a redirect: the client a backend is
+handed is copied with that rule set, a 3xx comes back as an answer that is
+not 200, and it is a failure carrying its status, so a key in a header of the
+provider's own choosing and a re-posted prompt stay at the address the caller
+configured.
+
 Every stream runs under an idle deadline that each event pushes forward: a
 token, a thinking delta, an argument fragment, a keep-alive comment. A
 request that is accepted and then never written to again is otherwise

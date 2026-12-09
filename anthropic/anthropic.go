@@ -19,6 +19,7 @@ import (
 	"github.com/rfizzle/llm/catalog"
 	"github.com/rfizzle/llm/effort"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/httpclient"
 	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/sse"
 )
@@ -116,7 +117,7 @@ func New(opts llm.ResolveOpts) (*Provider, error) {
 func NewWith(cfg Config) *Provider {
 	name := cmp.Or(cfg.Name, "anthropic")
 	return &Provider{
-		client:   cmp.Or(cfg.HTTPClient, &http.Client{}),
+		client:   httpclient.NoRedirect(cfg.HTTPClient),
 		apiKey:   cfg.APIKey,
 		baseURL:  strings.TrimRight(cmp.Or(cfg.BaseURL, defaultAnthropicBaseURL), "/"),
 		model:    cmp.Or(cfg.Model, defaultAnthropicModel),

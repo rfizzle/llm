@@ -105,6 +105,7 @@ chatgpt/              ChatGPT plan sign-in: OAuth with PKCE, refresh, revoke
 chatgpt/credstore/    where the sign-in record lives: Store and FileStore
 internal/cachemarks/  where prompt-cache markers go, chosen once for both paths
 internal/idle/        the idle deadline every stream runs under
+internal/httpclient/  the client a backend is handed, copied so it refuses redirects
 internal/sse/         the event-stream reader the Anthropic and Gemini backends share
 internal/llmtest/     test support shared by the backends
 internal/testhttp/    in-memory HTTP origins for tests
@@ -145,7 +146,10 @@ never import the root. Nothing imports a backend except that `compat`,
   every other process's copy out from under it. The refresh holds the account
   lock, then the file lock, then rereads the record; keep that order
   (`chatgpt/token.go`).
-- **A redirect from the token endpoint fails instead of being followed.** A
-  307 or 308 would re-post the form, refresh token included, to wherever
-  `Location` names, so the account copies the caller's `http.Client` and
-  refuses redirects (`chatgpt/account.go`). Don't make it follow them.
+- **A redirect from the token endpoint or a provider fails instead of being
+  followed.** A 307 or 308 would re-post the form, refresh token included, or
+  the prompt, to wherever `Location` names, and a key in a custom header
+  (`x-api-key`) is not stripped from a redirect to another host. So the
+  account (`chatgpt/account.go`) and every backend (`internal/httpclient`)
+  copy the caller's `http.Client` and refuse redirects. Don't make one follow
+  them.

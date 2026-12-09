@@ -23,6 +23,7 @@ import (
 	"github.com/rfizzle/llm/catalog"
 	llmeffort "github.com/rfizzle/llm/effort"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/httpclient"
 	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/sse"
 )
@@ -62,7 +63,7 @@ func New(opts llm.ResolveOpts) (*Provider, error) {
 	}
 
 	p := &Provider{
-		client:   cmp.Or(opts.HTTPClient, &http.Client{}),
+		client:   httpclient.NoRedirect(opts.HTTPClient),
 		apiKey:   key,
 		baseURL:  strings.TrimRight(cmp.Or(opts.BaseURL, os.Getenv("GOOGLE_GEMINI_BASE_URL"), opts.ConfigBaseURL, defaultGeminiBaseURL), "/"),
 		model:    cmp.Or(opts.Model, defaultGeminiModel),

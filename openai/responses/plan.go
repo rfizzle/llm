@@ -22,6 +22,7 @@ import (
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/attachment"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/httpclient"
 )
 
 const (
@@ -83,14 +84,8 @@ func NewChatGPT(opts llm.ResolveOpts) (*Provider, error) {
 	// the one it was handed. The client copies the bearer to a redirect on
 	// the same host whatever the scheme, so a 30x from https to http would
 	// send the plan's token in clear; nothing the route serves redirects.
-	client := &http.Client{}
-	if opts.HTTPClient != nil {
-		copied := *opts.HTTPClient
-		client = &copied
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	p := &Provider{
-		client:   client,
+		client:   httpclient.NoRedirect(opts.HTTPClient),
 		baseURL:  defaultResponsesBaseURL,
 		model:    cmp.Or(opts.Model, defaultResponsesModel),
 		name:     chatGPTName,
