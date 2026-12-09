@@ -59,26 +59,6 @@ func wantJSON(t *testing.T, text string) map[string]any {
 	return out
 }
 
-// withoutFalseFlags drops every `"is_error": false`, which is a request's
-// default and which a request may or may not spell out.
-func withoutFalseFlags(v any) any {
-	switch v := v.(type) {
-	case map[string]any:
-		for k, x := range v {
-			if k == "is_error" && x == false {
-				delete(v, k)
-				continue
-			}
-			v[k] = withoutFalseFlags(x)
-		}
-	case []any:
-		for i := range v {
-			v[i] = withoutFalseFlags(v[i])
-		}
-	}
-	return v
-}
-
 // A request that uses every feature goes out in the shape the Messages API
 // documents: the head's marker, the attachments as native blocks, thinking
 // replayed ahead of the calls it explains, parallel results in one user turn
@@ -150,7 +130,7 @@ func TestRequest_EveryFeatureOnTheWire(t *testing.T) {
 			]}
 		]
 	}`)
-	if !reflect.DeepEqual(withoutFalseFlags(got.body), want) {
+	if !reflect.DeepEqual(got.body, want) {
 		gotJSON, _ := json.MarshalIndent(got.body, "", "  ")
 		wantRaw, _ := json.MarshalIndent(want, "", "  ")
 		t.Errorf("the request is not what the API documents:\n got %s\nwant %s", gotJSON, wantRaw)
@@ -202,6 +182,7 @@ func TestRequest_Headers(t *testing.T) {
 		"Anthropic-Version": "2023-06-01",
 		"X-Api-Key":         "sk-test-key",
 		"Content-Type":      "application/json",
+		"Accept":            "text/event-stream",
 	} {
 		if v := got.header.Get(name); v != want {
 			t.Errorf("%s = %q, want %q", name, v, want)
@@ -250,9 +231,6 @@ func TestFailure_FromTheStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Whatever may retry on its own is told not to, so one
-				// request is all the origin is ever asked.
-				w.Header().Set("X-Should-Retry", "false")
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
@@ -285,5 +263,97 @@ func TestFailure_FromTheStatus(t *testing.T) {
 				t.Errorf("message = %q, want the API's own %q", f.Message, envelope.Error.Message)
 			}
 		})
+	}
+}
+
+// A gateway that authenticates some other way is built with no key, and sends
+// none: not an empty header, and not whatever key the environment holds.
+func TestRequest_NoKeyNoHeader(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "sk-from-the-environment")
+	got := captureRequest(t, func(base string) *Provider {
+		return NewWith(Config{HTTPClient: llmtest.HTTP.Client(), BaseURL: base})
+	}, []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+
+	if _, ok := got.header["X-Api-Key"]; ok {
+		t.Errorf("a provider built with no key must send none, got %q", got.header.Get("X-Api-Key"))
+	}
+	if v := got.header.Get("Authorization"); v != "" {
+		t.Errorf("Authorization = %q, want none", v)
+	}
+}
+
+// The API's own rules for what a request may carry are kept by the converter,
+// so a history that would otherwise be refused goes out whole: arguments that
+// are not an object are an empty one, a result with no words has no empty
+// text block, a flag that says nothing is not sent, and a schema that names
+// no type is an object.
+func TestRequest_WhatTheAPIWouldRefuseIsNotSent(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "go"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "t1", Name: "a", Arguments: "not json"},
+			{ID: "t2", Name: "b", Arguments: ""},
+			{ID: "t3", Name: "c", Arguments: "[1]"},
+		}},
+		{Role: llm.RoleTool, ToolCallID: "t1", Content: ""},
+		{Role: llm.RoleTool, ToolCallID: "t2", Content: "ok"},
+		{Role: llm.RoleTool, ToolCallID: "t3", Content: "error: no"},
+	}
+	opts := llm.CompletionOpts{Tools: []llm.Tool{
+		{Name: "bare", Parameters: json.RawMessage(`{"properties":{}}`)},
+		{Name: "broken", Description: "d", Parameters: json.RawMessage(`nope`)},
+	}}
+	got := captureRequest(t, func(base string) *Provider {
+		return newTestAnthropic(llm.ResolveOpts{APIKey: "sk-test", BaseURL: base})
+	}, msgs, opts)
+
+	if _, ok := got.body["output_config"]; ok {
+		t.Errorf("an output configuration with nothing in it is not sent, got %v", got.body["output_config"])
+	}
+	want := wantJSON(t, `{
+		"tools": [
+			{"name": "bare", "input_schema": {"type": "object", "properties": {}}},
+			{"name": "broken", "description": "d", "input_schema": {"type": "object"}}
+		],
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "go"}]},
+			{"role": "assistant", "content": [
+				{"type": "tool_use", "id": "t1", "name": "a", "input": {}},
+				{"type": "tool_use", "id": "t2", "name": "b", "input": {}},
+				{"type": "tool_use", "id": "t3", "name": "c", "input": {}, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+			]},
+			{"role": "user", "content": [
+				{"type": "tool_result", "tool_use_id": "t1"},
+				{"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "ok"}]},
+				{"type": "tool_result", "tool_use_id": "t3", "is_error": true, "content": [{"type": "text", "text": "error: no"}],
+					"cache_control": {"type": "ephemeral", "ttl": "1h"}}
+			]}
+		]
+	}`)
+	for _, key := range []string{"tools", "messages"} {
+		if !reflect.DeepEqual(got.body[key], want[key]) {
+			gotJSON, _ := json.MarshalIndent(got.body[key], "", "  ")
+			wantRaw, _ := json.MarshalIndent(want[key], "", "  ")
+			t.Errorf("%s:\n got %s\nwant %s", key, gotJSON, wantRaw)
+		}
+	}
+}
+
+// A message that is nothing but its attachments still has a block to say so,
+// and one that is nothing at all keeps the single empty block it always had:
+// the API refuses a message with no content, and the turn is the caller's to
+// have sent.
+func TestRequest_AnEmptyUserTurnKeepsOneBlock(t *testing.T) {
+	got := captureRequest(t, func(base string) *Provider {
+		return newTestAnthropic(llm.ResolveOpts{APIKey: "sk-test", BaseURL: base})
+	}, []llm.Message{{Role: llm.RoleUser}}, llm.CompletionOpts{})
+
+	msgs, _ := got.body["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %v", got.body["messages"])
+	}
+	content, _ := msgs[0].(map[string]any)["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("content = %v, want one block", content)
 	}
 }

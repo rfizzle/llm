@@ -26,7 +26,7 @@ func TestToolSchema_NestedArraySurvivesEveryDialect(t *testing.T) {
 		dialect string
 		schema  any
 	}{
-		{"anthropic", toAnthropicTools(tools)[0].OfTool.InputSchema},
+		{"anthropic", toAnthropicTools(tools)[0].InputSchema},
 	} {
 		raw, err := json.Marshal(tc.schema)
 		if err != nil {

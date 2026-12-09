@@ -20,28 +20,29 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/rfizzle/llm/failure"
 
 	// The backends register the error shapes their SDKs return.
-	_ "github.com/rfizzle/llm/anthropic"
 	_ "github.com/rfizzle/llm/gemini"
 	_ "github.com/rfizzle/llm/openai"
 	openai "github.com/sashabaranov/go-openai"
 	"google.golang.org/genai"
 )
 
-// anthropicError builds the Messages API's error the way the SDK does, so the
-// envelope the classifier reads is a real one rather than a struct literal
-// with the fields it happens to want.
-func anthropicError(t *testing.T, status int, body string) *anthropic.Error {
+// anthropicError is the Messages API's refusal as the backend reads it off
+// the wire: the status, and the message and type out of the error envelope.
+func anthropicError(t *testing.T, status int, body string) *failure.APIError {
 	t.Helper()
-	err := &anthropic.Error{}
-	if uerr := json.Unmarshal([]byte(body), err); uerr != nil {
-		t.Fatalf("building the fixture error: %v", uerr)
+	var envelope struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	err.StatusCode = status
-	return err
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+		t.Fatalf("building the fixture error: %v", err)
+	}
+	return &failure.APIError{Status: status, Message: envelope.Error.Message, Code: envelope.Error.Type}
 }
 
 func TestClassify_ProviderShapes(t *testing.T) {

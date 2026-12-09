@@ -49,9 +49,9 @@ that tells a person how to sign in. Until it does, the library says "llm".
 
 ## Backends resolved by name
 
-Each backend registers its provider names, defaults, model catalog and the
-reader for its SDK's error shape when its package is imported, the way a
-`database/sql` driver does. Resolving a provider by name answers for the
+Each backend registers its provider names, defaults, model catalog and, where
+it is built on a vendor SDK, the reader for that SDK's error shape when its
+package is imported, the way a `database/sql` driver does. Resolving a provider by name answers for the
 imported backends and no others, and the root package imports none of them.
 
 Why: an application links the vendor SDKs it ships and no others, and the
@@ -74,7 +74,8 @@ below the root and never imports it.
 Every backend's errors are classified into one closed set of failure classes,
 matched by identity, never by their text. A class says whether the failure
 is recoverable (a rate limit, an overloaded server, a network failure) and
-carries the wait the provider named, if it named one.
+carries the wait the provider named, in its message or its response headers,
+if it named one.
 
 Every stream runs under an idle deadline that each event pushes forward: a
 token, a thinking delta, an argument fragment, a keep-alive comment. A
@@ -85,8 +86,7 @@ as a network failure, which is a class the caller's retry already waits out.
 
 A gateway holds a quiet stream open with an SSE comment or a ping. Each
 dialect hands it to the caller as an event that carries nothing, so a
-surface can tell a quiet live stream from one that has said nothing; where an
-SDK swallows the ping, it is read off the response body on its way in.
+surface can tell a quiet live stream from one that has said nothing.
 
 ## Pricing is a snapshot table
 

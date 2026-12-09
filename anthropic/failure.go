@@ -2,38 +2,84 @@ package anthropic
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/rfizzle/llm/failure"
 )
 
-// anthropicErrorShape reads the Messages API SDK's error.
-func errorShape(err error) (int, string, bool) {
-	var anthErr *anthropic.Error
-	if errors.As(err, &anthErr) {
-		return anthErr.StatusCode, anthropicMessage(anthErr), true
+// maxErrorBody bounds how much of a refusal's body is read: enough for any
+// envelope the API writes, and no more than a gateway's error page.
+const maxErrorBody = 64 << 10
+
+// httpError turns a response that is not a 200 into the refusal it carries,
+// ready for the classifier. The message is the one in the API's error
+// envelope, then the error's type — `overloaded_error` is a worse sentence
+// than the message but a better one than nothing — then whatever the body
+// said, then the status.
+func httpError(resp *http.Response) *failure.APIError {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	var envelope struct {
+		Error errorBody `json:"error"`
 	}
-	return 0, "", false
+	_ = json.Unmarshal(raw, &envelope)
+
+	message := envelope.Error.Message
+	if message == "" {
+		message = envelope.Error.Type
+	}
+	if message == "" {
+		message = strings.TrimSpace(string(raw))
+	}
+	if message == "" {
+		message = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	return &failure.APIError{
+		Status:     resp.StatusCode,
+		Message:    message,
+		Code:       envelope.Error.Type,
+		RequestID:  resp.Header.Get("request-id"),
+		RetryAfter: retryAfter(resp.Header, time.Now()),
+	}
 }
 
-// anthropicMessage reads the message out of the Messages API's error
-// envelope, falling back to the error type it names — `overloaded_error` is a
-// worse sentence than the message but a better one than nothing.
-func anthropicMessage(err *anthropic.Error) string {
-	var envelope struct {
-		Error struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
+// streamError turns an error event on an open stream into the refusal it
+// carries. There is no status to report: the response was a 200 when it began.
+func streamError(e *errorBody, requestID string) *failure.APIError {
+	if e == nil {
+		e = &errorBody{}
 	}
-	if raw := err.RawJSON(); raw != "" {
-		if json.Unmarshal([]byte(raw), &envelope) == nil && envelope.Error.Message != "" {
-			return envelope.Error.Message
+	message := e.Message
+	if message == "" {
+		message = e.Type
+	}
+	if message == "" {
+		message = "the stream reported an error"
+	}
+	return &failure.APIError{Message: message, Code: e.Type, RequestID: requestID}
+}
+
+// retryAfter is the wait a response asked for: retry-after-ms in
+// milliseconds, else retry-after in whole seconds or as an HTTP date. Zero
+// means it named none, or named one that cannot be used.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	if ms, err := strconv.ParseInt(strings.TrimSpace(h.Get("retry-after-ms")), 10, 64); err == nil && ms >= 0 && ms <= math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(ms) * time.Millisecond
+	}
+	value := strings.TrimSpace(h.Get("retry-after"))
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if secs < 0 || secs > math.MaxInt64/int64(time.Second) {
+			return 0
 		}
+		return time.Duration(secs) * time.Second
 	}
-	if t := string(err.Type()); t != "" {
-		return t
+	if at, err := http.ParseTime(value); err == nil {
+		return max(at.Sub(now), 0)
 	}
-	return fmt.Sprintf("HTTP %d", err.StatusCode)
+	return 0
 }

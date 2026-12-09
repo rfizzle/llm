@@ -153,8 +153,8 @@ type Failure struct {
 
 // Error renders the failure as a one-line Go error: the class, then the
 // provider's own words where it had any. It never calls the wrapped error's
-// own Error — some SDK error types panic on a synthetic value — so the string
-// is composed from what was extracted rather than from what was wrapped.
+// own Error, so the string is composed from what was extracted rather than
+// from what was wrapped.
 func (f *Failure) Error() string {
 	if f.Message == "" {
 		return string(f.Class)
@@ -562,9 +562,7 @@ func retryAfter(message string) time.Duration {
 // ErrorShape reads the status and the provider's own message out of the typed
 // error one SDK returns, and says whether err was one. A backend registers its
 // SDK's reader with RegisterErrorShape, so this package links no SDK: the app
-// pays for the vendors it imported and no others. A reader never calls the
-// SDK error's own Error method: the Anthropic one dereferences the request it
-// was built from, which a synthetic error in a test does not have.
+// pays for the vendors it imported and no others.
 type ErrorShape func(err error) (status int, message string, ok bool)
 
 // errorShapes are the readers the imported backends registered. Each knows

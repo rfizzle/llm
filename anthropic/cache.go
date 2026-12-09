@@ -1,29 +1,26 @@
 package anthropic
 
 import (
-	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/rfizzle/llm/cache"
 	"github.com/rfizzle/llm/internal/cachemarks"
 )
 
 // markAnthropicCache places the plan's markers on a Messages API request, all
 // of them at the session's lifetime (cache.DefaultTTL).
-func markAnthropicCache(params *anthropic.MessageNewParams, ttl cache.TTL) {
+func markAnthropicCache(req *messagesRequest, ttl cache.TTL) {
 	ttl = cache.TTLOrDefault(string(ttl))
-	marks := cachemarks.Plan(len(params.System) > 0, len(params.Messages))
+	marks := cachemarks.Plan(len(req.System) > 0, len(req.Messages))
 	if marks.Head {
-		params.System[len(params.System)-1].CacheControl = cacheControl(ttl)
+		req.System[len(req.System)-1].CacheControl = cacheControlFor(ttl)
 	}
 	for _, i := range marks.Messages {
-		markLastBlock(params.Messages[i].Content, ttl)
+		markLastBlock(req.Messages[i].Content, ttl)
 	}
 }
 
-// cacheControl is one marker at a chosen lifetime.
-func cacheControl(ttl cache.TTL) anthropic.CacheControlEphemeralParam {
-	cc := anthropic.NewCacheControlEphemeralParam()
-	cc.TTL = anthropic.CacheControlEphemeralTTL(ttl)
-	return cc
+// cacheControlFor is one marker at a chosen lifetime.
+func cacheControlFor(ttl cache.TTL) *cacheControl {
+	return &cacheControl{Type: "ephemeral", TTL: string(ttl)}
 }
 
 // markLastBlock marks the last block of a message that can carry a marker,
@@ -36,10 +33,9 @@ func cacheControl(ttl cache.TTL) anthropic.CacheControlEphemeralParam {
 // an earlier block of the same message is worth doing anyway: the prefix it
 // caches is shorter by the tail of one message and still covers everything
 // before it.
-func markLastBlock(blocks []anthropic.ContentBlockParamUnion, ttl cache.TTL) bool {
+func markLastBlock(blocks []contentBlock, ttl cache.TTL) bool {
 	for i := len(blocks) - 1; i >= 0; i-- {
-		if cc := blocks[i].GetCacheControl(); cc != nil {
-			*cc = cacheControl(ttl)
+		if blocks[i].setCacheControl(cacheControlFor(ttl)) {
 			return true
 		}
 	}
