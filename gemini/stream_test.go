@@ -7,10 +7,8 @@ import (
 	"testing"
 
 	"github.com/rfizzle/llm"
-	"github.com/rfizzle/llm/failure"
 	"github.com/rfizzle/llm/internal/idle"
 	"github.com/rfizzle/llm/internal/llmtest"
-	"google.golang.org/genai"
 )
 
 // Gemini never sends a call in pieces, so its fragment is the arguments
@@ -25,16 +23,7 @@ func TestStream_GeminiReportsTheWholeCallAsOneFragment(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
-		APIKey:      "test-key",
-		Backend:     genai.BackendGeminiAPI,
-		HTTPOptions: genai.HTTPOptions{BaseURL: srv.URL},
-		HTTPClient:  llmtest.HTTP.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := &Provider{client: client, model: "gemini-2.5-flash", classify: failure.NewClassifier("gemini", "ACME_API_KEY", "test-key")}
+	g := newTestProvider(t, srv.URL)
 
 	ch, err := g.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "write main.go"}}, llm.CompletionOpts{})
 	if err != nil {
@@ -67,16 +56,7 @@ func TestStream_GeminiCeilingNamesTheEndingAndKeepsWhatArrivedWhole(t *testing.T
 	}))
 	defer srv.Close()
 
-	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
-		APIKey:      "test-key",
-		Backend:     genai.BackendGeminiAPI,
-		HTTPOptions: genai.HTTPOptions{BaseURL: srv.URL},
-		HTTPClient:  llmtest.HTTP.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := &Provider{client: client, model: "gemini-2.5-flash", classify: failure.NewClassifier("gemini", "ACME_API_KEY", "test-key")}
+	g := newTestProvider(t, srv.URL)
 
 	ch, err := g.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "write main.go"}}, llm.CompletionOpts{})
 	if err != nil {
@@ -106,21 +86,7 @@ func TestStream_GeminiCeilingNamesTheEndingAndKeepsWhatArrivedWhole(t *testing.T
 
 func TestIdle_GeminiStreamThatGoesQuietFails(t *testing.T) {
 	srv := llmtest.QuietServer(t)
-	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
-		APIKey:      "test-key",
-		Backend:     genai.BackendGeminiAPI,
-		HTTPOptions: genai.HTTPOptions{BaseURL: srv.URL},
-		HTTPClient:  llmtest.HTTP.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := &Provider{
-		client:   client,
-		model:    "gemini-2.5-flash",
-		Deadline: idle.After(llmtest.Idle),
-		classify: failure.NewClassifier("gemini", "ACME_API_KEY", "test-key"),
-	}
+	g := newTestProvider(t, srv.URL, func(p *Provider) { p.Deadline = idle.After(llmtest.Idle) })
 
 	ch, err := g.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hello"}}, llm.CompletionOpts{})
 	llmtest.WentQuiet(t, ch, err)
