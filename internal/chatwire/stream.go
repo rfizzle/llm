@@ -345,21 +345,44 @@ func chatUsage(u *chunkUsage) *llm.Usage {
 // terminal is the event that ends the stream, whichever of the two endings got
 // here: the usage chunk that follows the finish reason, or the body running out
 // under it — which is also the ending of a gateway that sends no usage at all,
-// and of one that folds usage into the finish-reason chunk. Only the calls that
-// are whole are delivered, whatever the ending: half a JSON object would reach a
-// tool as malformed input and be answered as though the model had asked for
-// something, and a body that ends in the middle of a call says nothing about
-// what the call was to be. The stop reason is the one the stream named, so a
-// round that named tool_calls and was cut inside its last call ends as a tool
-// round with the calls that were finished, possibly none.
+// and of one that folds usage into the finish-reason chunk.
+//
+// What a call is judged by depends on what ended the stream, because this
+// dialect has no per-call end marker. A stream that named a finish reason other
+// than the ceiling finished its calls: the model stopped writing, so each call
+// with an id and a name is delivered with its arguments as written, parseable
+// or not. Arguments that do not parse are the model's mistake, and the
+// application has to receive the call to answer the model that they were
+// invalid. A body that ended with no reason, or at the ceiling, may have been
+// cut inside a call, which says nothing about what the call was to be; only
+// the calls that are whole are delivered then, since half a JSON object would
+// reach a tool as input the model never wrote. The stop reason is the one the
+// stream named, so a round that ended as a tool round may carry no calls.
 func (r *round) terminal() llm.StreamEvent {
-	calls := llm.CompletedToolCalls(r.toolCalls.calls())
+	calls := r.toolCalls.calls()
+	if r.stopped && r.stop != llm.StopLength {
+		calls = named(calls)
+	} else {
+		calls = llm.CompletedToolCalls(calls)
+	}
 	if len(calls) == 0 {
 		// An empty non-nil slice on a terminal event is a round with tool
 		// calls to every reader that only checks the length.
 		calls = nil
 	}
 	return llm.StreamEvent{ToolCalls: calls, Usage: r.usage, Stop: r.stop, Done: true}
+}
+
+// named is the calls that carry an id to answer with and a name to dispatch
+// on, whatever their arguments hold.
+func named(calls []llm.ToolCall) []llm.ToolCall {
+	var out []llm.ToolCall
+	for _, tc := range calls {
+		if tc.ID != "" && tc.Name != "" {
+			out = append(out, tc)
+		}
+	}
+	return out
 }
 
 // Stop maps this dialect's finish reason onto the caller's closed set. The
