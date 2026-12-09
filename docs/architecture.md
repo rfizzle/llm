@@ -74,8 +74,8 @@ below the root and never imports it.
 Every backend's errors are classified into one closed set of failure classes,
 matched by identity, never by their text. A class says whether the failure
 is recoverable (a rate limit, an overloaded server, a network failure) and
-carries the wait the provider named, in its message or its response headers,
-if it named one.
+carries the wait the provider named, in its message, its response headers or
+its error details, if it named one.
 
 Every stream runs under an idle deadline that each event pushes forward: a
 token, a thinking delta, an argument fragment, a keep-alive comment. A
