@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rfizzle/llm"
 	"github.com/rfizzle/llm/failure"
@@ -177,5 +178,78 @@ func TestFailure_AMidStreamErrorHasNoStatus(t *testing.T) {
 	}
 	if f.Class != failure.ClassOverloaded || f.Status != 0 || f.Code != "overloaded_error" || f.RequestID != "req_mid" {
 		t.Errorf("failure = class %q, status %d, code %q, request id %q", f.Class, f.Status, f.Code, f.RequestID)
+	}
+}
+
+// A 200 that is not an event stream is not an empty answer. Whatever answered
+// — a proxy's JSON, a captive portal's page, nothing at all — is named, so the
+// failure says where to look, and it is classed as the reply not being the
+// shape that was promised.
+func TestFailure_AReplyThatIsNotAnEventStream(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body string
+		wantInMessage           []string
+	}{
+		{"a JSON body", "application/json", `{"id":"msg_1","type":"message","content":[]}`, []string{"application/json", `"type":"message"`}},
+		{"a page", "text/html; charset=utf-8", "<html>\n<body>Sign in to continue</body>\n</html>", []string{"text/html", "Sign in to continue"}},
+		{"nothing at all", "text/event-stream", "", []string{"text/event-stream", "an empty body"}},
+		{"only comments", "text/event-stream", ": hold\n\n: hold\n\n", []string{"text/event-stream", ": hold"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.Header().Set("request-id", "req_odd")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			p := newTestAnthropic(llm.ResolveOpts{APIKey: "sk-test", BaseURL: srv.URL})
+			events, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last llm.StreamEvent
+			for ev := range events {
+				last = ev
+			}
+			if !last.Done || last.Err == nil {
+				t.Fatalf("the turn should end in a failure, got %+v", last)
+			}
+			f, ok := failure.As(last.Err)
+			if !ok {
+				t.Fatalf("not classified: %v", last.Err)
+			}
+			if f.Class != failure.ClassMalformed || f.Status != 200 || f.RequestID != "req_odd" {
+				t.Errorf("class %q, status %d, request id %q", f.Class, f.Status, f.RequestID)
+			}
+			for _, want := range tc.wantInMessage {
+				if !strings.Contains(f.Message, want) {
+					t.Errorf("message %q does not say %q", f.Message, want)
+				}
+			}
+		})
+	}
+}
+
+// The excerpt is bounded, however much the gateway wrote.
+func TestFailure_TheExcerptOfAReplyIsBounded(t *testing.T) {
+	srv := llmtest.HTTP.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("é", 10000))
+	}))
+	defer srv.Close()
+	p := newTestAnthropic(llm.ResolveOpts{APIKey: "sk-test", BaseURL: srv.URL})
+	events, err := p.StreamCompletion(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: "hi"}}, llm.CompletionOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, streamErr := llmtest.Drain(t, events)
+	f, ok := failure.As(streamErr)
+	if !ok {
+		t.Fatalf("not classified: %v", streamErr)
+	}
+	if len(f.Message) > 1024 {
+		t.Errorf("the message is %d bytes, want the excerpt bounded", len(f.Message))
+	}
+	if !utf8.ValidString(f.Message) {
+		t.Error("the excerpt was cut inside a character")
 	}
 }

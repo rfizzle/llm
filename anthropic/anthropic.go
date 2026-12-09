@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -250,7 +251,8 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	// Every line pushes the idle deadline forward, including the blank
 	// separators and the comments this reader has no use for: what it watches
 	// for is silence on the wire (internal/idle).
-	sse := newSSEReader(resp.Body, watch.Alive)
+	began := &head{}
+	sse := newSSEReader(io.TeeReader(resp.Body, began), watch.Alive)
 	for {
 		frame, ok := sse.next()
 		if !ok {
@@ -306,6 +308,15 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	// deadline is asked before the round is called finished.
 	if err := watch.Err(sse.err()); err != nil {
 		fail(err)
+		return
+	}
+
+	// A reply that began no message was not the stream it was asked for,
+	// whatever its status said: a gateway's page and an empty body both end
+	// the loop above without an error, and reporting either as an empty answer
+	// would be the model saying nothing.
+	if !acc.started {
+		fail(notAStream(resp, began))
 		return
 	}
 
