@@ -4,6 +4,54 @@ All notable changes to this module are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the module is
 versioned by tags.
 
+## [0.10.0] - 2026-12-09
+
+### Added
+
+- `Message.ContentSignature` and `StreamEvent.ContentSignature`. The Gemini
+  backend now keeps a thought signature that arrives on a reply's text, which
+  it used to drop, delivers it on the terminal event and replays it on that
+  message's text in the next request. An application carries it by copying
+  the event's value onto the assistant message it keeps. No other backend
+  reads or writes the field.
+- `ResolveOpts.DropThoughtSignatures`, off by default and read only by the
+  Gemini backend, for an endpoint that mishandles thought signatures. With it
+  on, no signature or reasoning block is taken from a reply and none from the
+  history is sent. The one signature still sent is Google's documented
+  placeholder on a function call, for a model that is not Gemini 1.x or 2.x,
+  because those models refuse a call without one. The placeholder's form on
+  the wire has not been confirmed against the live API.
+- `failure.APIError.Class`. A reader that already knows what a failure is can
+  fix its class, and the classifier takes it over the status and the message.
+
+### Changed
+
+- A 429 that names a wait is classed as a rate limit, whatever its wording,
+  on every provider. A 429 with quota wording and no wait is still quota.
+- A stream whose consumer stopped reading is released. Once the stream's
+  context has ended, by cancellation or by the idle deadline, a send waits
+  five more seconds for the consumer and then gives up, closing the
+  connection. A consumer that stops early should cancel its context. With the
+  idle deadline disabled and no cancellation, a stream nobody reads is still
+  held until the provider ends it.
+- A requested wait on a failure is at most 24 hours.
+
+### Fixed
+
+- A reply with status 200 that is not an event stream is always classed as
+  malformed. Its class was chosen from the body it quotes, so a gateway's
+  page saying "try again later" was classed as overloaded and retried.
+- A reply that was an event stream and carried no event says so, instead of
+  saying it was not an event stream.
+- A refused redirect's message names the address the redirect pointed at and
+  says to set the base URL there. It used to be the redirect's own page, or
+  only the status.
+- The code, param and request id a failure copies from an endpoint are
+  bounded in length.
+- With thought signatures dropped, the turns on either side of a removed
+  thinking-only turn are joined when they are one role, so a request does not
+  carry two of a role in a row.
+
 ## [0.9.0] - 2026-12-09
 
 Every backend now speaks its provider's wire over `net/http`. The module no
