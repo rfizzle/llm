@@ -73,7 +73,7 @@ func TestIdle_OpenAIResponsesStreamThatGoesQuietFails(t *testing.T) {
 // with no deadline written down, and that has to read as the built-in one
 // rather than as none.
 func TestIdle_AProviderBuiltFromAClientStillHasTheDeadline(t *testing.T) {
-	p := NewWith(nil, "k", "http://unused", "gpt-5", "gw")
+	p := NewWith(Config{APIKey: "k", BaseURL: "http://unused", Model: "gpt-5", Name: "gw"})
 	if got := p.Idle(); got != idle.Default {
 		t.Errorf("deadline = %s, want %s", got, idle.Default)
 	}

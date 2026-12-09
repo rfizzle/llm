@@ -327,7 +327,7 @@ func newOpenRouter(baseURL string, model string) *openrouter.Provider {
 }
 
 func newResponses(baseURL, model string) *responses.Provider {
-	return responses.NewWith(llmtest.HTTP.Client(), "test-key", baseURL+"/v1", model, "")
+	return responses.NewWith(responses.Config{HTTPClient: llmtest.HTTP.Client(), APIKey: "test-key", BaseURL: baseURL + "/v1", Model: model})
 }
 
 // dialectResponsesServer stands in for the /v1/responses endpoint, replaying
