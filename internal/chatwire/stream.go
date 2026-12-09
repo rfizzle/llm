@@ -139,6 +139,9 @@ type chunk struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *chunkUsage `json:"usage"`
+	// Error is what a provider writes into a chunk of an open stream when the
+	// request fails after the response has begun.
+	Error json.RawMessage `json:"error"`
 }
 
 // chunkUsage is a chunk's usage, with the pointers that tell a cache field
@@ -159,6 +162,7 @@ type chunkUsage struct {
 type round struct {
 	ch        chan<- llm.StreamEvent
 	classify  func(error) error
+	requestID string
 	toolCalls *toolCallSet
 	usage     *llm.Usage
 	stop      llm.StopReason
@@ -183,7 +187,7 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, 
 		defer close(ch)
 		defer resp.Body.Close()
 		defer watch.Stop()
-		r := &round{ch: ch, classify: classify, toolCalls: newToolCallSet()}
+		r := &round{ch: ch, classify: classify, requestID: resp.Header.Get("x-request-id"), toolCalls: newToolCallSet()}
 
 		// Every line pushes the idle deadline forward, the blank separators
 		// and the comments this loop goes on to ignore included: what it
@@ -242,6 +246,10 @@ func Stream(resp *http.Response, classify func(error) error, watch *idle.Watch, 
 
 // apply reads one chunk, and reports whether the round is over.
 func (r *round) apply(c *chunk) (over bool) {
+	if e := bytes.TrimSpace(c.Error); len(e) > 0 && string(e) != "null" {
+		r.fail(streamError(e, r.requestID))
+		return true
+	}
 	if c.Usage != nil || len(c.Choices) > 0 {
 		r.started = true
 	}
