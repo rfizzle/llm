@@ -45,6 +45,31 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
+// The wait a response carried is the provider's exact word, so it is kept in
+// preference to the one a message's prose happens to mention, and a response
+// that named none leaves the prose to answer.
+func TestRetryAfter_TheResponsesOwnWaitWins(t *testing.T) {
+	classify := NewClassifier("acme", "ACME_API_KEY", "")
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		want time.Duration
+	}{
+		{"the header alone", &APIError{Status: 429, Message: "slow down", RetryAfter: 7 * time.Second}, 7 * time.Second},
+		{"the header over the prose", &APIError{Status: 429, Message: "try again in 20s", RetryAfter: 3 * time.Second}, 3 * time.Second},
+		{"the prose when there is no header", &APIError{Status: 429, Message: "try again in 20s"}, 20 * time.Second},
+		{"neither", &APIError{Status: 429, Message: "slow down"}, 0},
+	} {
+		f, ok := As(classify(tc.err))
+		if !ok {
+			t.Fatalf("%s: not classified", tc.name)
+		}
+		if f.RetryAfter != tc.want {
+			t.Errorf("%s: RetryAfter = %v, want %v", tc.name, f.RetryAfter, tc.want)
+		}
+	}
+}
+
 func TestFailure_HeadlineAndRecoverable(t *testing.T) {
 	withStatus := &Failure{Class: ClassAuth, Status: 401}
 	if got := withStatus.Headline(); got != "401 unauthorized" {

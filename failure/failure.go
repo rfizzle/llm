@@ -267,6 +267,11 @@ func (c classifier) classify(err error) error {
 	}
 	f.Class = classOf(err, status, f.Code, message)
 	f.RetryAfter = retryAfter(message)
+	// The wait the provider put on the response says it more exactly than
+	// the prose of its message does, so it is preferred where it is there.
+	if coded != nil && coded.RetryAfter > 0 {
+		f.RetryAfter = coded.RetryAfter
+	}
 	record(f)
 	return f
 }
@@ -592,13 +597,17 @@ func errorShape(err error) (int, string) {
 // APIError is a refusal as the endpoint wrote it, for the dialect that reads
 // the wire itself rather than through an SDK's error type: the status (zero
 // for a failure that arrived on an open stream), the message, and the code,
-// param and request id the classifier keeps on the Failure.
+// param, request id and requested wait the classifier keeps on the Failure.
 type APIError struct {
 	Status    int
 	Message   string
 	Code      string
 	Param     string
 	RequestID string
+	// RetryAfter is the wait the endpoint asked for in its response headers,
+	// zero where it named none. It is preferred to the wait read out of the
+	// message's prose.
+	RetryAfter time.Duration
 }
 
 // Error is the endpoint's own message; the classified Failure says the rest.
