@@ -309,6 +309,14 @@ func (g *Provider) createCache(ctx context.Context, model string, head *cacheHea
 	if err != nil {
 		return nil, err
 	}
+	// The create runs before the stream's own guard and under the cache's
+	// lock, so an endpoint that never answers is cut at the idle deadline
+	// (internal/idle) and the request goes uncached, as a failed create does.
+	if idle := g.Idle(); idle > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, idle)
+		defer cancel()
+	}
 	resp, err := g.post(ctx, g.baseURL+"/"+apiVersion+"/cachedContents", body, false)
 	if err != nil {
 		return nil, err
