@@ -87,3 +87,13 @@ func TestRetryAfter(t *testing.T) {
 		})
 	}
 }
+
+// A redirect's own page says nothing a person can act on, so the refusal says
+// what happened and where the redirect pointed.
+func TestErrorFromBody_ARefusedRedirectNamesWhereItPointed(t *testing.T) {
+	header := http.Header{"Location": {"https://elsewhere.test/v1"}}
+	got := ErrorFromBody(307, header, []byte("<html>Temporary Redirect</html>"))
+	if got.Status != 307 || !strings.Contains(got.Message, "https://elsewhere.test/v1") || strings.Contains(got.Message, "<html>") {
+		t.Errorf("%+v", got)
+	}
+}
