@@ -108,3 +108,15 @@ func TestIdle_ASlowLiveThinkingStreamIsNotAFailure(t *testing.T) {
 		t.Error("the thinking deltas should have arrived")
 	}
 }
+
+// A consumer that stops reading does not hold the stream's body open.
+func TestStream_AnthropicReleasesAnAbandonedStream(t *testing.T) {
+	first := "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"claude-opus-5","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n" +
+		"event: content_block_start\ndata: " + `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
+		"event: content_block_delta\ndata: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}` + "\n\n"
+	llmtest.PinAbandonedStream(t, func(ctx context.Context, baseURL string, d idle.Deadline) (<-chan llm.StreamEvent, error) {
+		p := newTestAnthropic(llm.ResolveOpts{APIKey: "sk-test", BaseURL: baseURL})
+		p.Deadline = d
+		return p.StreamCompletion(ctx, []llm.Message{{Role: llm.RoleUser, Content: "hello"}}, llm.CompletionOpts{})
+	}, first, ": still here\n\n")
+}

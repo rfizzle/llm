@@ -227,15 +227,16 @@ func (a *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 // included, arrives that way and not as an error from StreamCompletion.
 func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesRequest, ch chan<- llm.StreamEvent) {
 	acc := &accumulator{}
+	send := idle.NewSender(ctx, ch, watch.Grace()).Send
 	fail := func(err error) {
 		// The blocks the model had finished travel with the failure, so a
 		// dropped stream can be continued rather than only re-asked.
-		ch <- llm.StreamEvent{
+		send(llm.StreamEvent{
 			ToolCalls: llm.CompletedToolCalls(acc.toolCalls()),
 			Reasoning: acc.reasoning(),
 			Err:       a.classify(watch.Err(err)),
 			Done:      true,
-		}
+		})
 	}
 
 	resp, err := a.send(ctx, req)
@@ -264,7 +265,9 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 		// each reaches the caller as an event that carries nothing
 		// (StreamEvent.Keepalive).
 		if frame.Comment {
-			ch <- llm.StreamEvent{Keepalive: true}
+			if !send(llm.StreamEvent{Keepalive: true}) {
+				return
+			}
 			continue
 		}
 		name, event, err := decodeEvent(frame)
@@ -276,7 +279,9 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 		case "":
 			continue
 		case "ping":
-			ch <- llm.StreamEvent{Keepalive: true}
+			if !send(llm.StreamEvent{Keepalive: true}) {
+				return
+			}
 			continue
 		case "error":
 			fail(streamError(event.Error, requestID))
@@ -288,21 +293,27 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 			return
 		}
 		if progress.text != "" {
-			ch <- llm.StreamEvent{Token: progress.text}
+			if !send(llm.StreamEvent{Token: progress.text}) {
+				return
+			}
 		}
 		if progress.arguments != "" {
 			// A tool call's arguments as the model writes them. The id is the
 			// one the block was opened with: this dialect names a block once,
 			// when it starts, and every fragment after that carries only the
 			// JSON.
-			ch <- llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: progress.toolID, Arguments: progress.arguments}}
+			if !send(llm.StreamEvent{ToolCallDelta: &llm.ToolCallDelta{ID: progress.toolID, Arguments: progress.arguments}}) {
+				return
+			}
 		}
 		if progress.thinking != "" {
 			// The thinking as it is written. The signed block the next
 			// request needs is read off the accumulation at the end — this
 			// is the same text a frame early, so the screen can show the
 			// model thinking rather than a spinner.
-			ch <- llm.StreamEvent{Thinking: progress.thinking}
+			if !send(llm.StreamEvent{Thinking: progress.thinking}) {
+				return
+			}
 		}
 	}
 
@@ -325,7 +336,7 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 	}
 
 	if acc.stopReason == "refusal" {
-		ch <- llm.StreamEvent{Err: a.classify(errors.New(anthropicRefusal(acc.details))), Done: true}
+		send(llm.StreamEvent{Err: a.classify(errors.New(anthropicRefusal(acc.details))), Done: true})
 		return
 	}
 
@@ -338,13 +349,13 @@ func (a *Provider) stream(ctx context.Context, watch *idle.Watch, req *messagesR
 		// stream's: an id and a name to answer with.
 		calls = llm.CompletedToolCalls(calls)
 	}
-	ch <- llm.StreamEvent{
+	send(llm.StreamEvent{
 		ToolCalls: calls,
 		Reasoning: acc.reasoning(),
 		Usage:     anthropicUsage(acc.usage),
 		Stop:      stop,
 		Done:      true,
-	}
+	})
 }
 
 // send posts the request and returns the response, whatever its status.

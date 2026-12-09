@@ -92,6 +92,11 @@ indistinguishable from a model thinking hard, and an unattended caller has
 nobody to press a key. An expired deadline cancels the request and ends it
 as a network failure, which is a class the caller's retry already waits out.
 
+A consumer that reads until the terminal event sees exactly one; one that
+stops early should cancel the context, after which the stream is released
+within a few seconds, and with the idle deadline off and no cancellation a
+stream nobody reads is held until the provider ends it.
+
 A 200 whose body is no event stream, a gateway's page, a proxy's JSON or an
 empty body, is a failure on every dialect: it names the content type and how
 the body began, and is never read as an answer the model left empty.

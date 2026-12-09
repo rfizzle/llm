@@ -163,7 +163,7 @@ func (o *Chat) StreamCompletion(ctx context.Context, messages []llm.Message, opt
 		return nil, o.classify(watch.Err(err))
 	}
 
-	return chatwire.Stream(resp, o.classify, watch, o.client.APIKey), nil
+	return chatwire.Stream(ctx, resp, o.classify, watch, o.client.APIKey), nil
 }
 
 // promptCacheKey is the routing key for a request: the hash of the model, the
