@@ -139,7 +139,7 @@ func streamResponses(resp *http.Response, classify func(error) error, watch *idl
 		// watches for is silence on the wire (internal/idle). Each data line
 		// is an event of its own, a whole JSON object, so none waits on a
 		// blank line to arrive.
-		began := &sse.Head{}
+		began := sse.NewHead(key)
 		frames := sse.NewLineReader(io.TeeReader(resp.Body, began), watch.Alive)
 		// events counts the payloads that named a type. A reply with none was
 		// no Responses stream, whatever its status said.

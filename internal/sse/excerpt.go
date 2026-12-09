@@ -11,18 +11,32 @@ import (
 // excerptBytes bounds how much of a reply that was not a stream is quoted back.
 const excerptBytes = 256
 
-// keyRoom is how much more than the excerpt a Head holds, so a key that
-// begins inside the excerpt and ends past it is found whole and redacted
-// rather than quoted by its first bytes.
+// keyRoom is the least a Head holds beyond the excerpt, so a key that begins
+// inside the excerpt and ends past it is found whole and redacted rather
+// than quoted by its first bytes. A longer key is given its own length.
 const keyRoom = 512
 
 // Head keeps the first bytes written to it, so a reply that turns out not to
 // be what was promised can be quoted without having been held whole. Tee the
 // body into one.
-type Head struct{ buf []byte }
+type Head struct {
+	buf   []byte
+	limit int
+}
+
+// NewHead returns a Head that holds the excerpt and a whole key beyond it,
+// whatever the key's length, so a key that begins inside the excerpt is
+// either present in full or not there at all.
+func NewHead(key string) *Head {
+	return &Head{limit: excerptBytes + max(keyRoom, len(key))}
+}
 
 func (h *Head) Write(p []byte) (int, error) {
-	if room := excerptBytes + keyRoom - len(h.buf); room > 0 {
+	limit := h.limit
+	if limit == 0 {
+		limit = excerptBytes + keyRoom
+	}
+	if room := limit - len(h.buf); room > 0 {
 		h.buf = append(h.buf, p[:min(room, len(p))]...)
 	}
 	return len(p), nil
@@ -42,6 +56,14 @@ func NotAStream(resp *http.Response, began *Head, what, key string) *failure.API
 	text := string(began.buf)
 	if key != "" {
 		text = strings.ReplaceAll(text, key, failure.Redacted)
+		// A key cut by the end of what was held is a prefix of itself, and
+		// is dropped rather than quoted.
+		for n := min(len(key)-1, len(text)); n > 0; n-- {
+			if strings.HasSuffix(text, key[:n]) {
+				text = text[:len(text)-n]
+				break
+			}
+		}
 	}
 	excerpt := strings.Join(strings.Fields(strings.ToValidUTF8(text, "")), " ")
 	if excerpt == "" {

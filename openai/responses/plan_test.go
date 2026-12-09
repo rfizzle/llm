@@ -753,3 +753,88 @@ func canonicalJSON(t *testing.T, raw []byte) string {
 	out, _ := json.Marshal(v)
 	return string(out)
 }
+
+// A JWT-shaped bearer, longer than the room a stream excerpt reserves.
+func longToken() string {
+	return "eyJhbGciOiJSUzI1NiJ9." + strings.Repeat("c2VjcmV0cGF5bG9hZA", 80) + ".c2lnbmF0dXJl"
+}
+
+// The credential a plan request went under is replaced wherever the reply
+// quotes it, on every path that reports a failure.
+func TestChatGPT_FailuresLeaveOutTheBearer(t *testing.T) {
+	token := longToken()
+	echo := `{"error":{"message":"bad header Authorization: Bearer ` + token + `"}}`
+	leak := func(t *testing.T, err error) {
+		t.Helper()
+		f, ok := failure.As(err)
+		if !ok {
+			t.Fatalf("not a classified failure: %v", err)
+		}
+		for _, s := range append([]string{err.Error(), f.Message, f.KeyTail}, f.Detail()...) {
+			if strings.Contains(s, token) || strings.Contains(s, token[:40]) {
+				t.Errorf("the bearer leaked into %q", s)
+			}
+		}
+		if !strings.Contains(f.Message, "[redacted]") {
+			t.Errorf("message = %q, want the marker", f.Message)
+		}
+	}
+
+	t.Run("a refused request", func(t *testing.T) {
+		p := newTestChatGPT(t, &fakeTokens{tokens: []string{token}}, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(echo))
+		})
+		_, err := p.StreamCompletion(context.Background(), hi(), llm.CompletionOpts{})
+		leak(t, err)
+	})
+
+	t.Run("a refused request under a refreshed bearer", func(t *testing.T) {
+		src := &fakeTokens{tokens: []string{"old-token", token}}
+		p := newTestChatGPT(t, src, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "Bearer old-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(echo))
+		})
+		_, err := p.StreamCompletion(context.Background(), hi(), llm.CompletionOpts{})
+		leak(t, err)
+	})
+
+	t.Run("a reply that is not an event stream", func(t *testing.T) {
+		p := newTestChatGPT(t, &fakeTokens{tokens: []string{token}}, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<p>" + strings.Repeat("x", 200) + token + "</p>"))
+		})
+		ch, err := p.StreamCompletion(context.Background(), hi(), llm.CompletionOpts{})
+		if err != nil {
+			t.Fatalf("the stream opened, got %v", err)
+		}
+		_, _, _, err = llmtest.Drain(t, ch)
+		leak(t, err)
+	})
+
+	t.Run("a failure mid-stream", func(t *testing.T) {
+		p := newTestChatGPT(t, &fakeTokens{tokens: []string{token}}, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"echo %s\"}\n\n", token)
+		})
+		ch, err := p.StreamCompletion(context.Background(), hi(), llm.CompletionOpts{})
+		if err != nil {
+			t.Fatalf("the stream opened, got %v", err)
+		}
+		_, _, _, err = llmtest.Drain(t, ch)
+		leak(t, err)
+	})
+
+	t.Run("the model list", func(t *testing.T) {
+		p := newTestChatGPT(t, &fakeTokens{tokens: []string{token}}, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(echo))
+		})
+		_, err := p.ListModels(context.Background())
+		leak(t, err)
+	})
+}
