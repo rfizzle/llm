@@ -52,15 +52,17 @@ lint: ## Run golangci-lint
 docs-check: ## Verify docs links and citations resolve, paths and make targets exist, and no work-item id leaks
 	@$(HERMETIC_ENV) $(GOCMD) run ./scripts/docscheck
 
-# The Anthropic and Gemini backends speak their APIs over net/http and link
-# nothing outside this module. A go list failure fails the target; it is not
-# read as an empty answer.
-deps-check: ## Fail if the Anthropic or Gemini backend links a package outside this module
-	@for name in anthropic gemini; do \
-		deps="$$($(HERMETIC_ENV) $(GOCMD) list -mod=readonly -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./$$name)" || exit 1; \
-		foreign="$$(printf '%s\n' "$$deps" | grep -v -e '^$$' -e '^github.com/rfizzle/llm$$' -e '^github.com/rfizzle/llm/' || true)"; \
-		if [ -n "$$foreign" ]; then echo "The $$name backend links packages outside this module:"; echo "$$foreign"; exit 1; fi; \
-	done
+# Every package, tests and the tiers behind build tags included, links only the
+# standard library, this module and what ALLOWED_MODULES names, so a new
+# dependency is one visible line here. A go list failure fails the target; it is
+# not read as an empty answer. The go list output carries test variants, whose
+# path is the package's with a ".test" or "_test" suffix, so those are read as
+# the package they test.
+ALLOWED_MODULES=github.com/rfizzle/llm golang.org/x/sys
+deps-check: ## Fail if any package links something besides the standard library, this module and golang.org/x/sys
+	@deps="$$($(HERMETIC_ENV) $(GOCMD) list -mod=readonly -test -tags $(TIER_TAGS) -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./...)" || exit 1; \
+	foreign="$$(printf '%s\n' "$$deps" | awk -v allowed="$(ALLOWED_MODULES)" 'BEGIN { n = split(allowed, ok, " ") } NF { path = $$1; sub(/(\.test|_test)$$/, "", path); found = 0; for (i = 1; i <= n; i++) if (path == ok[i] || index(path, ok[i] "/") == 1) found = 1; if (!found) print $$1 }' | sort -u)"; \
+	if [ -n "$$foreign" ]; then echo "Packages outside the standard library, this module and $(ALLOWED_MODULES):"; echo "$$foreign"; exit 1; fi
 
 skills-sync: ## Refresh the shared skills from $(SKILLS_SOURCE); add new ones with SKILLS="a b" (local only)
 	@$(SKILLS_SOURCE)/scripts/sync -C . $(SKILLS)
