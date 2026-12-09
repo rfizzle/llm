@@ -28,10 +28,10 @@ import (
 	"github.com/rfizzle/llm/catalog"
 	"github.com/rfizzle/llm/decision"
 	"github.com/rfizzle/llm/failure"
+	"github.com/rfizzle/llm/internal/chatwire"
 	"github.com/rfizzle/llm/internal/httpclient"
 	"github.com/rfizzle/llm/internal/idle"
 	llmopenai "github.com/rfizzle/llm/openai"
-	openai "github.com/sashabaranov/go-openai"
 )
 
 const (
@@ -169,10 +169,8 @@ func (o *Provider) ListModels(ctx context.Context) ([]string, error) {
 	if o.route == routeChatGPTPlan {
 		return o.planModels(ctx)
 	}
-	cfg := openai.DefaultConfig(o.apiKey)
-	cfg.BaseURL = o.baseURL
-	cfg.HTTPClient = o.client
-	names, err := llmopenai.ListModels(ctx, openai.NewClientWithConfig(cfg))
+	models := chatwire.Client{HTTP: o.client, BaseURL: o.baseURL, APIKey: o.apiKey}
+	names, err := models.Models(ctx)
 	if err != nil {
 		return nil, o.classify(err)
 	}
@@ -388,17 +386,9 @@ func (o *Provider) StreamCompletion(ctx context.Context, messages []llm.Message,
 		// request is what the status says and never the wire going quiet.
 		defer watch.Stop()
 		defer resp.Body.Close()
-		return nil, o.classify(o.httpError(resp))
+		return nil, o.classify(httpError(resp))
 	}
 	return streamResponses(resp.Body, o.classify, watch, rename), nil
-}
-
-// httpError reads a refusal in the shape this route's endpoint writes it.
-func (o *Provider) httpError(resp *http.Response) error {
-	if o.route == routeChatGPTPlan {
-		return planHTTPError(resp)
-	}
-	return responsesHTTPError(resp)
 }
 
 // send makes one request with this route's bearer. On the plan route a 401
@@ -634,28 +624,6 @@ func toResponsesTools(tools []llm.Tool) []responsesTool {
 		}
 	}
 	return out
-}
-
-// responsesHTTPError turns a non-200 into an error carrying the API's own
-// message, classified so an expired key or a rate limit reads as itself.
-func responsesHTTPError(resp *http.Response) error {
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	var body struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-		} `json:"error"`
-	}
-	message := strings.TrimSpace(string(raw))
-	if err := json.Unmarshal(raw, &body); err == nil && body.Error.Message != "" {
-		message = body.Error.Message
-	}
-	return &openai.APIError{
-		HTTPStatusCode: resp.StatusCode,
-		Message:        message,
-		Type:           body.Error.Type,
-	}
 }
 
 func init() {

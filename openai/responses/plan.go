@@ -260,45 +260,6 @@ func (o *Provider) refuse(class failure.Class, param, message string) *failure.F
 	return &failure.Failure{Class: class, Provider: o.name, Message: message, Param: param, KeyEnv: chatGPTKeyEnv()}
 }
 
-// planHTTPError reads a refusal on the plan route, which comes in two
-// shapes: the Responses error object, whose code and param say exactly what
-// was refused, and a bare `{"detail": "…"}` from the admission layer in
-// front of it, whose text is diagnostic only. Either way the status and the
-// request id are kept.
-func planHTTPError(resp *http.Response) error {
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	failure := &failure.APIError{
-		Status:    resp.StatusCode,
-		Message:   strings.TrimSpace(string(raw)),
-		RequestID: resp.Header.Get("x-request-id"),
-	}
-	var body struct {
-		Error struct {
-			Message string `json:"message"`
-			Code    string `json:"code"`
-			Param   string `json:"param"`
-		} `json:"error"`
-		Detail json.RawMessage `json:"detail"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return failure
-	}
-	switch {
-	case body.Error.Message != "" || body.Error.Code != "":
-		failure.Message = cmp.Or(body.Error.Message, body.Error.Code)
-		failure.Code = body.Error.Code
-		failure.Param = body.Error.Param
-	case len(body.Detail) > 0:
-		var text string
-		if json.Unmarshal(body.Detail, &text) == nil {
-			failure.Message = text
-		} else {
-			failure.Message = string(body.Detail)
-		}
-	}
-	return failure
-}
-
 // planModel is one entry of the plan's catalog. It is not the shape the
 // key route's /v1/models answers: a slug to send, a name to show, and
 // whether it is meant to be shown at all.
@@ -319,7 +280,7 @@ func (o *Provider) planModels(ctx context.Context) ([]string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, o.classify(planHTTPError(resp))
+		return nil, o.classify(httpError(resp))
 	}
 	var body struct {
 		Models *[]planModel `json:"models"`
