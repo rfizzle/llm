@@ -218,3 +218,28 @@ func TestStream_CommentsKeepTheIdleDeadlineAlive(t *testing.T) {
 		t.Error("a stream that kept writing went idle")
 	}
 }
+
+func TestStream_AFinishedCallWithArgumentsThatDoNotParseIsDelivered(t *testing.T) {
+	events := readStream(t, data(callOpen, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]},"finish_reason":"tool_calls"}]}`, "[DONE]"))
+	last := events[len(events)-1]
+	if last.Err != nil || !last.Done || last.Stop != llm.StopTool {
+		t.Fatalf("last %+v", last)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].ID != "c1" || last.ToolCalls[0].Arguments != `{"pa` {
+		t.Errorf("calls = %+v, want the call as written", last.ToolCalls)
+	}
+}
+
+func TestStream_AFinishedCallWithNoNameIsNotDelivered(t *testing.T) {
+	events := readStream(t, data(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"arguments":"{"}}]},"finish_reason":"tool_calls"}]}`, "[DONE]"))
+	if last := events[len(events)-1]; len(last.ToolCalls) != 0 {
+		t.Errorf("calls = %+v", last.ToolCalls)
+	}
+}
+
+func TestStream_ABodyThatEndedWithNoFinishReasonDropsACallThatDoesNotParse(t *testing.T) {
+	events := readStream(t, data(callOpen, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}`, "[DONE]"))
+	if last := events[len(events)-1]; last.Err != nil || len(last.ToolCalls) != 0 {
+		t.Errorf("last %+v", last)
+	}
+}

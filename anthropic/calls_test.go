@@ -53,16 +53,36 @@ func TestStream_AMessageStopDoesNotFinishABlock(t *testing.T) {
 	}
 }
 
-// Arguments that are not JSON are not a call, whether or not the block said
-// it was done.
-func TestStream_ArgumentsThatAreNotJSONAreNotACall(t *testing.T) {
+// A call the model finished is delivered with its arguments as written, even
+// where they do not parse: the application answers the model that they were
+// invalid, which it cannot do for a call it never received.
+func TestStream_AFinishedCallWithArgumentsThatDoNotParseIsDelivered(t *testing.T) {
 	events := rawStream(t,
 		"event: message_start\ndata: "+framingStart+"\n\n"+
 			opening(0, "bad")+argsDelta(0, `{"path":`)+closing(0)+
 			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":4}}\n\n"+
 			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-	if last := finalOf(events); len(last.ToolCalls) != 0 {
-		t.Errorf("calls = %+v, want none", last.ToolCalls)
+	last := finalOf(events)
+	if last.Err != nil || len(last.ToolCalls) != 1 || last.ToolCalls[0].ID != "bad" || last.ToolCalls[0].Arguments != `{"path":` {
+		t.Errorf("last = %+v, want the call as written", last)
+	}
+	if last.Stop != llm.StopTool {
+		t.Errorf("stop = %q", last.Stop)
+	}
+}
+
+// At the output ceiling the calls are still judged by whether they parse: a
+// reply cut there may have stopped inside one.
+func TestStream_ACeilingStillDropsACallThatDoesNotParse(t *testing.T) {
+	events := rawStream(t,
+		"event: message_start\ndata: "+framingStart+"\n\n"+
+			opening(0, "done")+argsDelta(0, `{"path":"a"}`)+closing(0)+
+			opening(1, "bad")+argsDelta(1, `{"path":`)+closing(1)+
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":4}}\n\n"+
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	last := finalOf(events)
+	if last.Stop != llm.StopLength || len(last.ToolCalls) != 1 || last.ToolCalls[0].ID != "done" {
+		t.Errorf("last = %+v, want only the call that parses", last)
 	}
 }
 

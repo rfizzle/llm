@@ -225,11 +225,14 @@ func (u *usage) merge(later *usage) {
 }
 
 // arguments is the call's arguments, and whether the block holds a call at
-// all. It does not while the block has not reached its own stop, and not when
-// the pieces it was sent are not JSON: a call the stream ended in the middle
-// of is a fragment, and a fragment is worse than nothing — it would be
-// executed against arguments the model never finished choosing. A call that
-// takes no arguments sends no pieces, and is complete with an empty object.
+// all. It does not until the block has reached its own stop: a call the stream
+// ended in the middle of is a fragment, and a fragment is worse than nothing —
+// it would be executed against arguments the model never finished choosing. A
+// block that did reach its stop is a call the model finished, and it is
+// delivered with its arguments as written, parseable or not: arguments that do
+// not parse are the model's mistake, and the application has to receive the
+// call to answer the model that they were invalid. A call that takes no
+// arguments sends no pieces, and is complete with an empty object.
 func (b *accBlock) arguments() (string, bool) {
 	if !b.finalized {
 		return "", false
@@ -240,9 +243,6 @@ func (b *accBlock) arguments() (string, bool) {
 			return start, true
 		}
 		return "{}", true
-	}
-	if !json.Valid([]byte(args)) {
-		return "", false
 	}
 	return args, true
 }

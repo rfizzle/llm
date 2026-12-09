@@ -95,6 +95,17 @@ empty body, is a failure on the Messages, Gemini and chat-completions
 dialects: it names the content type and how the body began, and is never read
 as an answer the model left empty.
 
+A stream that ends before a tool call is finished delivers no such call, and
+a call the model finished is delivered as it wrote it. A call the stream was
+cut inside says nothing about what it was to be, and half of it would reach a
+tool as input the model never chose, so a failure, an output ceiling, or a
+body that ended with no finish reason carries only the calls whose arguments
+parse. A call the model finished, a content block that received its own stop
+or a chat stream that named a finish reason other than the ceiling, is
+delivered with its arguments as written, parseable or not: arguments that do
+not parse are the model's mistake, and the application answers the model that
+they were invalid, which it cannot do for a call it never received.
+
 A gateway holds a quiet stream open with an SSE comment or a ping. Each
 dialect hands it to the caller as an event that carries nothing, so a
 surface can tell a quiet live stream from one that has said nothing.
